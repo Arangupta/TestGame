@@ -8,6 +8,18 @@ import type {
   WeaponId,
   WeaponSpec,
 } from './types';
+import { SpatialHashGrid } from './spatialIndex';
+import {
+  buildExpandedCityBuildings,
+  buildFlyoverColliders,
+  EXPANDED_PLAYABLE_RADIUS,
+  EXPANDED_TERRAIN_RADIUS,
+  getOuterDistrictAt,
+  MID_HIGHWAY_RADIUS,
+  PERIMETER_HIGHWAY_RADIUS,
+  type BuildingFootprint,
+  type BuildingStyle,
+} from './worldExpansion';
 
 export const WEAPONS: WeaponSpec[] = [
   {
@@ -189,8 +201,9 @@ export const GYM_EXERCISES: GymExerciseItem[] = [
   },
 ];
 
-export const PLAYABLE_RADIUS = 196;
-export const WORLD_TERRAIN_RADIUS = 460;
+export const PLAYABLE_RADIUS = EXPANDED_PLAYABLE_RADIUS;
+export const WORLD_TERRAIN_RADIUS = EXPANDED_TERRAIN_RADIUS;
+export { MID_HIGHWAY_RADIUS, PERIMETER_HIGHWAY_RADIUS };
 
 /**
  * 4 Enterable Buildings positioned right along the main avenues around Chakra Plaza
@@ -350,31 +363,9 @@ export function buildVenueWallColliders(v: EnterableVenueDef): ColliderBox[] {
   ];
 }
 
-export type BuildingStyle =
-  | 'megatower'
-  | 'bazaar'
-  | 'temple_spire'
-  | 'spaceport_pylon'
-  | 'skyscraper'
-  | 'residential'
-  | 'industrial'
-  | 'police_hq'
-  | 'hospital'
-  | 'prison';
+export type { BuildingFootprint, BuildingStyle };
 
-export interface BuildingFootprint {
-  id: string;
-  x: number;
-  z: number;
-  w: number;
-  d: number;
-  h: number;
-  style: BuildingStyle;
-  accentColor: number;
-  signText?: string;
-}
-
-export const CITY_BUILDINGS: BuildingFootprint[] = [
+export const CORE_BUILDINGS: BuildingFootprint[] = [
   // North-West Quadrant — Spice & Chai Bazaar (venue_weapon_shop occupies -24, -24.5)
   { id: 'bazaar_nw_2', x: -46, z: -26, w: 13, d: 11, h: 14, style: 'megatower', accentColor: 0x06b6d4, signText: 'BHARAT-NET' },
   { id: 'bazaar_nw_3', x: -28, z: -48, w: 11, d: 12, h: 11, style: 'bazaar', accentColor: 0xf43f5e, signText: 'चाय BAZAAR' },
@@ -437,6 +428,10 @@ export const CITY_BUILDINGS: BuildingFootprint[] = [
   { id: 'beach_3', x: 152, z: 72, w: 13, d: 12, h: 10, style: 'residential', accentColor: 0x38bdf8, signText: 'BEACH CLUB' },
 ];
 
+export const OUTER_BUILDINGS: BuildingFootprint[] = buildExpandedCityBuildings(CORE_BUILDINGS);
+
+export const CITY_BUILDINGS: BuildingFootprint[] = [...CORE_BUILDINGS, ...OUTER_BUILDINGS];
+
 export const STATIC_COLLIDERS: ColliderBox[] = [
   ...CITY_BUILDINGS.map((b) => ({
     id: b.id,
@@ -448,6 +443,7 @@ export const STATIC_COLLIDERS: ColliderBox[] = [
     label: b.signText,
   })),
   ...ENTERABLE_VENUES.flatMap(buildVenueWallColliders),
+  ...buildFlyoverColliders(),
   // Central Chakra Plaza central pedestal collider
   {
     id: 'chakra_pedestal',
@@ -511,9 +507,10 @@ export const OUTER_HIGHWAY_RADIUS = 122;
 
 export function groundHeightAt(x: number, z: number): number {
   const dist = Math.hypot(x, z);
-  if (dist <= 186) return 0;
-  const excess = dist - 186;
-  const ridge = Math.min(34, excess * 0.24);
+  const flatBoundary = PLAYABLE_RADIUS - 14;
+  if (dist <= flatBoundary) return 0;
+  const excess = dist - flatBoundary;
+  const ridge = Math.min(44, excess * 0.24);
   const wave =
     Math.sin(x * 0.045) * Math.cos(z * 0.045) * 3.1 +
     Math.sin((x + z) * 0.025) * 2.1;
@@ -533,9 +530,13 @@ export function getDistrictAt(x: number, z: number): string {
   if (Math.abs(x - 48) <= 16 && Math.abs(z + 84) <= 13) return 'Surya Police Central HQ';
   if (Math.abs(x - 44) <= 16 && Math.abs(z - 86) <= 13) return 'Prana Trauma Hospital';
   if (Math.abs(x + 132) <= 22 && Math.abs(z - 104) <= 18) return 'Kala Pani Correctional Prison';
-  if (Math.abs(x) <= 26 && z <= -132) return 'Taj-2099 Sanctuary';
+  if (Math.abs(x) <= 26 && z <= -132 && z >= -196) return 'Taj-2099 Sanctuary';
 
   const r = Math.hypot(x, z);
+  if (r > 192) {
+    return getOuterDistrictAt(x, z);
+  }
+
   if (r < 19) return 'Chakra Plaza';
   if (x > 107) return 'Sangam Waterfront Beach';
   if (x > 62 && x <= 107 && Math.abs(z) < 74) return 'Ganga Cyber-Ghats';
@@ -562,6 +563,28 @@ export function getVenueAtPosition(x: number, z: number): EnterableVenueDef | nu
     }
   }
   return null;
+}
+
+export const STATIC_COLLIDER_GRID = new SpatialHashGrid(32);
+STATIC_COLLIDER_GRID.insertAll(STATIC_COLLIDERS);
+
+const _gridScratch: ColliderBox[] = [];
+
+export function resolveCircleAabbCollisionGrid(
+  x: number,
+  z: number,
+  radius: number,
+  grid: SpatialHashGrid = STATIC_COLLIDER_GRID,
+  extraColliders?: readonly ColliderBox[],
+  openDoors?: Set<string>,
+): { x: number; z: number; collided: boolean } {
+  const candidates = grid.queryCircle(x, z, radius + 2, _gridScratch);
+  if (extraColliders && extraColliders.length > 0) {
+    for (let i = 0; i < extraColliders.length; i++) {
+      candidates.push(extraColliders[i]);
+    }
+  }
+  return resolveCircleAabbCollision(x, z, radius, candidates, openDoors);
 }
 
 export function resolveCircleAabbCollision(

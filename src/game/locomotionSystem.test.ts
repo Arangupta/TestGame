@@ -40,6 +40,25 @@ test('getWaterSampleAt detects Cyber-Ganga and Dal Lake while keeping bridges an
   assert.equal(dal.inWater, true);
   assert.equal(dal.zone, 'dal_lake');
   assert.equal(dal.surfaceY, 0.24);
+
+  // Surya Central Park Botanical Lake at (-430, -410)
+  const parkLake = getWaterSampleAt(-430, -410);
+  assert.equal(parkLake.inWater, true);
+  assert.equal(parkLake.zone, 'park_lake');
+  assert.equal(parkLake.surfaceY, 0.08);
+
+  // Sangam Deep Harbour Basin at (460, 510) is deep water, while concrete piers stay dry
+  const harbourWater = getWaterSampleAt(460, 510);
+  assert.equal(harbourWater.inWater, true);
+  assert.equal(harbourWater.zone, 'harbour');
+  assert.equal(harbourWater.surfaceY, -0.35);
+
+  const harbourPier = getWaterSampleAt(400, 405);
+  assert.equal(harbourPier.inWater, false);
+
+  // Mid Ring (420m) & Perimeter Highway (780m) bridges over extended Cyber-Ganga stay dry
+  assert.equal(getWaterSampleAt(89, Math.sqrt(420 * 420 - 89 * 89)).inWater, false);
+  assert.equal(getWaterSampleAt(89, -Math.sqrt(780 * 780 - 89 * 89)).inWater, false);
 });
 
 test('3-hit melee combo progresses Jab -> Cross -> Uppercut within window and resets after expiry', () => {

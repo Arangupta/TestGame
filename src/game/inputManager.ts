@@ -7,8 +7,8 @@ export interface InputManagerCallbacks {
 }
 
 /**
- * Unified keyboard, mouse-look, Pointer Lock, and wheel input hub.
- * Supports true pointer-lock mouse look when locked, plus RMB-drag / unlocked cursor fallback.
+ * Unified keyboard, mouse-look, Pointer Lock, wheel, and touch virtual-control input hub.
+ * Supports true pointer-lock mouse look on PC, plus touch-look and virtual joystick/action channels on mobile/tablet.
  */
 export class InputManager {
   private canvas: HTMLCanvasElement;
@@ -23,11 +23,25 @@ export class InputManager {
   public mouseNdcX = 0;
   public mouseNdcY = 0;
 
+  // Virtual touch controls (mobile / tablet only)
+  public touchAimMode = false;
+  public virtualMoveX = 0;
+  public virtualMoveY = 0;
+  public virtualSprint = false;
+  public virtualFire = false;
+  public virtualAscend = false;
+  public virtualDescend = false;
+  public virtualBoost = false;
+  public virtualHandbrake = false;
+
   private pointerLocked = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
   private pendingLookDx = 0;
   private pendingLookDy = 0;
+  private activeTouchLookId: number | null = null;
+  private lastTouchLookX = 0;
+  private lastTouchLookY = 0;
 
   constructor(canvas: HTMLCanvasElement, cb: InputManagerCallbacks) {
     this.canvas = canvas;
@@ -37,6 +51,7 @@ export class InputManager {
     this.canvas.addEventListener('contextmenu', this.handleContextMenu);
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerUp);
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
     document.addEventListener('pointerlockerror', this.handlePointerLockError);
     window.addEventListener('blur', this.handleBlur);
@@ -53,12 +68,54 @@ export class InputManager {
     this.isMouseFiring = false;
     this.isRightAiming = false;
     this.isDraggingCamera = false;
+    this.virtualMoveX = 0;
+    this.virtualMoveY = 0;
+    this.virtualSprint = false;
+    this.virtualFire = false;
+    this.virtualAscend = false;
+    this.virtualDescend = false;
+    this.virtualBoost = false;
+    this.virtualHandbrake = false;
+    this.activeTouchLookId = null;
     this.pendingLookDx = 0;
     this.pendingLookDy = 0;
   }
 
+  public setTouchAimMode(active: boolean): void {
+    this.touchAimMode = active;
+    if (active) {
+      this.mouseNdcX = 0;
+      this.mouseNdcY = 0;
+    }
+  }
+
+  public setVirtualMove(x: number, y: number, sprint: boolean): void {
+    this.virtualMoveX = Math.max(-1, Math.min(1, x));
+    this.virtualMoveY = Math.max(-1, Math.min(1, y));
+    this.virtualSprint = sprint;
+  }
+
+  public setVirtualFire(active: boolean): void {
+    if (active && !this.virtualFire && this.cb.canPlay() && !this.cb.isModalOpen()) {
+      this.cb.onFireDown();
+    }
+    this.virtualFire = active;
+  }
+
+  public setVirtualVehicleControls(opts: {
+    ascend?: boolean;
+    descend?: boolean;
+    boost?: boolean;
+    handbrake?: boolean;
+  }): void {
+    if (opts.ascend !== undefined) this.virtualAscend = opts.ascend;
+    if (opts.descend !== undefined) this.virtualDescend = opts.descend;
+    if (opts.boost !== undefined) this.virtualBoost = opts.boost;
+    if (opts.handbrake !== undefined) this.virtualHandbrake = opts.handbrake;
+  }
+
   public requestPointerLock(): void {
-    if (this.pointerLocked || this.cb.isModalOpen() || !this.cb.canPlay()) return;
+    if (this.pointerLocked || this.touchAimMode || this.cb.isModalOpen() || !this.cb.canPlay()) return;
     const req = (this.canvas as HTMLCanvasElement & { requestPointerLock?: () => Promise<void> | void })
       .requestPointerLock;
     if (typeof req !== 'function') return;
@@ -102,7 +159,7 @@ export class InputManager {
   }
 
   public getAimNdc(): { x: number; y: number } {
-    if (this.pointerLocked || this.cb.isFirstPerson()) {
+    if (this.pointerLocked || this.cb.isFirstPerson() || this.touchAimMode) {
       return { x: 0, y: 0 };
     }
     return { x: this.mouseNdcX, y: this.mouseNdcY };
@@ -120,7 +177,7 @@ export class InputManager {
   }
 
   private updateMouseNdc(clientX: number, clientY: number): void {
-    if (this.pointerLocked || this.cb.isFirstPerson()) {
+    if (this.pointerLocked || this.cb.isFirstPerson() || this.touchAimMode) {
       this.mouseNdcX = 0;
       this.mouseNdcY = 0;
       return;
@@ -156,6 +213,20 @@ export class InputManager {
 
   private handlePointerDown = (e: PointerEvent): void => {
     if (!this.cb.canPlay() || this.cb.isModalOpen()) return;
+
+    // On touch/tablet devices, canvas touches control camera look smoothly without accidental firing or pointer lock
+    if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+      this.touchAimMode = true;
+      this.mouseNdcX = 0;
+      this.mouseNdcY = 0;
+      if (this.activeTouchLookId === null) {
+        this.activeTouchLookId = e.pointerId;
+        this.lastTouchLookX = e.clientX;
+        this.lastTouchLookY = e.clientY;
+      }
+      return;
+    }
+
     this.updateMouseNdc(e.clientX, e.clientY);
 
     if (e.button === 0) {
@@ -175,6 +246,18 @@ export class InputManager {
 
   private handlePointerMove = (e: PointerEvent): void => {
     if (!this.cb.canPlay() || this.cb.isModalOpen()) return;
+
+    if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+      if (e.pointerId === this.activeTouchLookId) {
+        const dx = e.clientX - this.lastTouchLookX;
+        const dy = e.clientY - this.lastTouchLookY;
+        this.pendingLookDx += dx * 1.45;
+        this.pendingLookDy += dy * 1.25;
+        this.lastTouchLookX = e.clientX;
+        this.lastTouchLookY = e.clientY;
+      }
+      return;
+    }
 
     if (document.pointerLockElement === this.canvas) {
       this.mouseNdcX = 0;
@@ -199,6 +282,12 @@ export class InputManager {
   };
 
   private handlePointerUp = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+      if (e.pointerId === this.activeTouchLookId) {
+        this.activeTouchLookId = null;
+      }
+      return;
+    }
     if (e.button === 0) {
       this.isMouseFiring = false;
     }
@@ -224,6 +313,7 @@ export class InputManager {
     this.canvas.removeEventListener('contextmenu', this.handleContextMenu);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerUp);
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
     document.removeEventListener('pointerlockerror', this.handlePointerLockError);
     window.removeEventListener('blur', this.handleBlur);

@@ -15,7 +15,9 @@ import {
   getWeaponSpec,
   groundHeightAt,
   GYM_EXERCISES,
+  MID_HIGHWAY_RADIUS,
   OUTER_HIGHWAY_RADIUS,
+  PERIMETER_HIGHWAY_RADIUS,
   PLAYABLE_RADIUS,
   resolveCircleAabbCollision,
   resolveCircleBounds,
@@ -25,6 +27,7 @@ import {
   WEAPON_SHOP_ITEMS,
   type PurePlayerStats,
 } from './worldData';
+import { EXPLORATION_RELICS, SERVICE_STATIONS } from './worldExpansion';
 
 const BASE_STATS: PurePlayerStats = {
   hp: 60,
@@ -41,11 +44,14 @@ const BASE_STATS: PurePlayerStats = {
   unlockedWeapons: ['fists', 'pistol', 'rifle'],
 };
 
-test('groundHeightAt is flat across expanded city & expressway and rises beyond perimeter', () => {
+test('groundHeightAt is flat across 2km x 2km expanded city & highways and rises beyond perimeter', () => {
   assert.equal(groundHeightAt(0, 0), 0);
   assert.equal(groundHeightAt(40, -40), 0);
   assert.equal(groundHeightAt(OUTER_HIGHWAY_RADIUS, 0), 0);
+  assert.equal(groundHeightAt(MID_HIGHWAY_RADIUS, 0), 0);
+  assert.equal(groundHeightAt(PERIMETER_HIGHWAY_RADIUS, 0), 0);
   assert.equal(groundHeightAt(-132, 104), 0);
+  assert.ok(PLAYABLE_RADIUS >= 1000);
   assert.ok(groundHeightAt(PLAYABLE_RADIUS + 25, 0) > 2);
   assert.ok(groundHeightAt(0, -(PLAYABLE_RADIUS + 40)) > 5);
 });
@@ -58,6 +64,7 @@ test('spawn area around Chakra Plaza avenue is open and free of colliders', () =
 });
 
 test('every building and enterable venue fits inside PLAYABLE_RADIUS and clears main avenue centerlines', () => {
+  assert.ok(CITY_BUILDINGS.length > 100, `Expected > 100 buildings in 2km world, got ${CITY_BUILDINGS.length}`);
   for (const b of CITY_BUILDINGS) {
     const cornerRadius = Math.hypot(Math.abs(b.x) + b.w * 0.5, Math.abs(b.z) + b.d * 0.5);
     assert.ok(cornerRadius < PLAYABLE_RADIUS, `${b.id} exceeds PLAYABLE_RADIUS (${cornerRadius})`);
@@ -119,7 +126,7 @@ test('wanted star escalation, police dispatch, and cooldown decay behave determi
   assert.equal(held, 30);
 });
 
-test('getDistrictAt maps coordinates to inner sectors, venues, outer districts, and civic landmarks', () => {
+test('getDistrictAt maps coordinates to inner sectors, venues, outer 2km districts, and civic landmarks', () => {
   assert.equal(getDistrictAt(0, 0), 'Chakra Plaza');
   assert.equal(getDistrictAt(-35, -35), 'Spice & Chai Bazaar');
   assert.equal(getDistrictAt(35, -35), 'ISRO Orbital Sector');
@@ -128,7 +135,7 @@ test('getDistrictAt maps coordinates to inner sectors, venues, outer districts, 
   assert.equal(getDistrictAt(68, 0), 'Ganga Cyber-Ghats');
   assert.equal(getDistrictAt(-24, -24.5), 'Shastra Armory');
 
-  // Expanded Phase 2 outer districts & civic landmarks
+  // Inner civic landmarks
   assert.equal(getDistrictAt(48, -84), 'Surya Police Central HQ');
   assert.equal(getDistrictAt(44, 86), 'Prana Trauma Hospital');
   assert.equal(getDistrictAt(-132, 104), 'Kala Pani Correctional Prison');
@@ -138,6 +145,22 @@ test('getDistrictAt maps coordinates to inner sectors, venues, outer districts, 
   assert.equal(getDistrictAt(-44, 88), 'Vishwakarma Industrial Docks');
   assert.equal(getDistrictAt(136, 40), 'Sangam Waterfront Beach');
   assert.equal(getDistrictAt(0, OUTER_HIGHWAY_RADIUS), 'Surya Ring Expressway');
+
+  // Expanded 2 km x 2 km outer districts & landmarks
+  assert.equal(getDistrictAt(520, -395), 'Vayu International Airport');
+  assert.equal(getDistrictAt(480, 500), 'Sangam Deep Harbour');
+  assert.equal(getDistrictAt(-430, -410), 'Surya Central Park');
+  assert.equal(getDistrictAt(-60, -560), 'Maya Shopping & Nightlife Mile');
+  assert.equal(getDistrictAt(-60, -300), 'Downtown Financial District');
+  assert.equal(getDistrictAt(0, MID_HIGHWAY_RADIUS), 'Surya Orbital Flyover Ring');
+  assert.equal(getDistrictAt(0, PERIMETER_HIGHWAY_RADIUS), 'Grand Trunk Perimeter Highway');
+  assert.equal(getDistrictAt(-300, 320), 'Vishwakarma Heavy Industry');
+  assert.equal(getDistrictAt(-320, 620), 'Kala Pani Industrial Slums');
+  assert.equal(getDistrictAt(-320, -80), 'Shanti Residential Suburbs');
+  assert.equal(getDistrictAt(-146, -310), 'Surya Police North Precinct');
+  assert.equal(getDistrictAt(156, -312), 'Surya MedCity Hospital');
+  assert.equal(getDistrictAt(-608, 372), 'Kala Pani Max Correctional');
+  assert.equal(getDistrictAt(0, 860), 'Surya Outer Suburbs');
 });
 
 test('shortestAngleDelta wraps cleanly across PI boundary', () => {
@@ -172,4 +195,28 @@ test('food store, gym training, and weapon shop apply stat and credit transition
   const armory = applyWeaponShopPurchase(gym.next, WEAPON_SHOP_ITEMS[0]);
   assert.equal(armory.ok, true);
   assert.ok(armory.next.unlockedWeapons.includes('shotgun'));
+});
+
+test('all 10 exploration relics and 8 service stations sit inside playable city and stay reachable', () => {
+  assert.equal(EXPLORATION_RELICS.length, 10);
+  assert.equal(SERVICE_STATIONS.length, 8);
+
+  const ids = new Set<string>();
+  for (const relic of EXPLORATION_RELICS) {
+    assert.ok(!ids.has(relic.id), `Duplicate relic id ${relic.id}`);
+    ids.add(relic.id);
+    assert.ok(Math.hypot(relic.x, relic.z) < PLAYABLE_RADIUS - 10, `${relic.id} outside playable radius`);
+    assert.equal(groundHeightAt(relic.x, relic.z), 0, `${relic.id} should sit on flat ground`);
+    const col = resolveCircleAabbCollision(relic.x, relic.z, 0.7, STATIC_COLLIDERS);
+    assert.equal(col.collided, false, `${relic.id} overlaps building collider`);
+  }
+
+  for (const station of SERVICE_STATIONS) {
+    assert.ok(Math.hypot(station.x, station.z) < PLAYABLE_RADIUS - 10, `${station.id} outside playable radius`);
+    assert.ok(station.radius >= 12, `${station.id} interaction radius should cover vehicles`);
+    assert.ok(
+      station.kind === 'fuel_station' || station.kind === 'garage',
+      `Unexpected station kind ${station.kind}`,
+    );
+  }
 });

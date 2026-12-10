@@ -1,5 +1,5 @@
 import React from 'react';
-import type { GameSettings, TimeMode, WeatherKind } from '../game/types';
+import type { GameSettings, TimeMode, WaterQuality, WeatherKind } from '../game/types';
 
 interface SettingsModalProps {
   open: boolean;
@@ -21,6 +21,13 @@ const WEATHER_OPTIONS: { value: WeatherKind; label: string }[] = [
   { value: 'rain', label: 'Rain' },
 ];
 
+const WATER_OPTIONS: { value: WaterQuality; label: string }[] = [
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+  { value: 'ultra', label: 'Ultra' },
+];
+
 const TRAFFIC_OPTIONS: { value: GameSettings['trafficDensity']; label: string }[] = [
   { value: 'low', label: 'Low' },
   { value: 'normal', label: 'Normal' },
@@ -36,13 +43,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-40 bg-black/75 pointer-events-auto flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-40 bg-black/75 pointer-events-auto flex items-center justify-center p-3 sm:p-4">
       <div
         data-testid="settings-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-modal-title"
-        className="w-full max-w-md bg-[#0b101d] border border-amber-500/45 rounded-lg p-6 shadow-2xl text-slate-100"
+        className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#0b101d] border border-amber-500/45 rounded-lg p-4 sm:p-6 shadow-2xl text-slate-100"
       >
         <div className="flex items-center justify-between gap-4 border-b border-slate-800 pb-3.5">
           <div>
@@ -58,7 +65,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             type="button"
             data-testid="close-settings-btn"
             onClick={onClose}
-            className="px-3.5 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs uppercase tracking-wider cursor-pointer"
+            className="min-h-[40px] sm:min-h-0 px-4 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs uppercase tracking-wider cursor-pointer whitespace-nowrap shrink-0"
           >
             Done
           </button>
@@ -219,6 +226,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   );
                 })}
               </div>
+            </div>
+          </div>
+
+          {/* Water Shader Quality */}
+          <div>
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1.5">
+              Water Quality
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {WATER_OPTIONS.map((opt) => {
+                const active = (settings.waterQuality ?? 'high') === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    data-testid={`setting-water-${opt.value}`}
+                    aria-pressed={active}
+                    onClick={() => onUpdate({ waterQuality: opt.value })}
+                    className={`py-1.5 rounded text-xs font-semibold border cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-cyan-400 border-cyan-300 text-slate-950 font-bold'
+                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>

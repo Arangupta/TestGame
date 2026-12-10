@@ -7,6 +7,7 @@ import {
   hasLineOfSight2D,
   onWitnessReportedCrime,
   registerCrimeOffense,
+  shouldSuppressWeaponFireCrime,
   stepProgressivePoliceState,
 } from './policeSystem';
 import {
@@ -141,11 +142,84 @@ test('vehicle building collision damages hull and transitions damage tiers', () 
   assert.ok(res.next.hull < v.hull);
 });
 
-test('storyline campaign missions and cutscenes are structured sequentially', () => {
-  assert.ok(CAMPAIGN_MISSIONS.length >= 4);
+test('storyline campaign missions and cutscenes span 7 chapters plus free roam sequentially', () => {
+  assert.equal(CAMPAIGN_MISSIONS.length, 8);
   assert.ok(CUTSCENES.intro_backstory.beats.length >= 3);
   const m1 = getMissionByIndex(0);
   assert.equal(m1.id, 'story_m1');
   assert.equal(m1.steps[0].action, 'reach_contact');
   assert.equal(m1.steps[m1.steps.length - 1].action, 'return_safehouse');
+
+  // Verify every mission's cutscene references exist in CUTSCENES
+  for (const mission of CAMPAIGN_MISSIONS) {
+    if (mission.introCutscene) {
+      assert.ok(CUTSCENES[mission.introCutscene], `Missing intro cutscene ${mission.introCutscene}`);
+    }
+    for (const step of mission.steps) {
+      if (step.triggerCutsceneOnComplete) {
+        assert.ok(
+          CUTSCENES[step.triggerCutsceneOnComplete],
+          `Missing completion cutscene ${step.triggerCutsceneOnComplete}`,
+        );
+      }
+    }
+  }
+
+  // Verify Missions 4..7 route across outer districts and end with free_roam
+  assert.equal(getMissionByIndex(3).id, 'story_m4');
+  assert.equal(getMissionByIndex(4).id, 'story_m5');
+  assert.equal(getMissionByIndex(5).id, 'story_m6');
+  assert.equal(getMissionByIndex(6).id, 'story_m7');
+  assert.equal(getMissionByIndex(7).id, 'free_roam');
+  const m7Last = getMissionByIndex(6).steps[getMissionByIndex(6).steps.length - 1];
+  assert.equal(m7Last.triggerCutsceneOnComplete, 'campaign_finale');
+});
+
+test('fighting hostile enemies suppresses police alert while real crimes still trigger police', () => {
+  assert.equal(
+    shouldSuppressWeaponFireCrime({
+      fightingHostileEnemies: true,
+      recentEnemyCombat: false,
+      aimingAtHostileEnemy: false,
+      hittingPoliceOrCivilian: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldSuppressWeaponFireCrime({
+      fightingHostileEnemies: false,
+      recentEnemyCombat: true,
+      aimingAtHostileEnemy: false,
+      hittingPoliceOrCivilian: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldSuppressWeaponFireCrime({
+      fightingHostileEnemies: false,
+      recentEnemyCombat: false,
+      aimingAtHostileEnemy: true,
+      hittingPoliceOrCivilian: false,
+    }),
+    true,
+  );
+  // Real crimes (hitting civilians/police or reckless public gunfire with no enemies) still trigger police
+  assert.equal(
+    shouldSuppressWeaponFireCrime({
+      fightingHostileEnemies: true,
+      recentEnemyCombat: true,
+      aimingAtHostileEnemy: true,
+      hittingPoliceOrCivilian: true,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldSuppressWeaponFireCrime({
+      fightingHostileEnemies: false,
+      recentEnemyCombat: false,
+      aimingAtHostileEnemy: false,
+      hittingPoliceOrCivilian: false,
+    }),
+    false,
+  );
 });

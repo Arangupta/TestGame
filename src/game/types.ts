@@ -11,6 +11,7 @@ export type VenueKind = 'weapon_shop' | 'gym' | 'food_store' | 'safehouse';
 export type WeatherKind = 'clear' | 'overcast' | 'rain';
 export type TimeMode = 'auto' | 'day' | 'dusk' | 'night';
 export type CameraViewMode = 'third_person' | 'first_person';
+export type WaterQuality = 'low' | 'medium' | 'high' | 'ultra';
 
 export interface GameSettings {
   timeMode: TimeMode;
@@ -19,6 +20,7 @@ export interface GameSettings {
   mouseSensitivity: number; // 0.5..2.0
   shadows: boolean;
   trafficDensity: 'low' | 'normal' | 'high';
+  waterQuality: WaterQuality;
 }
 
 export type PoliceAlertStage =
@@ -67,6 +69,11 @@ export type CutsceneId =
   | 'm2_briefing'
   | 'm2_complete'
   | 'm3_briefing'
+  | 'm4_briefing'
+  | 'm4_complete'
+  | 'm5_briefing'
+  | 'm6_briefing'
+  | 'm7_briefing'
   | 'campaign_finale';
 
 export interface CutsceneBeat {
@@ -147,6 +154,12 @@ export interface MissionStateSnapshot {
   waypointX: number;
   waypointY: number;
   waypointZ: number;
+  waypointIsAirborne: boolean;
+  waypointVerticalDelta: number;
+  waypointBearingDeg: number;
+  waypointScreenX: number | null;
+  waypointScreenY: number | null;
+  waypointOnScreen: boolean;
   distanceMeters: number;
   isFreeRoam: boolean;
   failReason: string | null;
@@ -263,11 +276,12 @@ export interface MinimapBlip {
 }
 
 export interface PromptContext {
-  kind: 'door' | 'venue' | 'vault' | 'contact';
+  kind: 'door' | 'venue' | 'vault' | 'contact' | 'service_station';
   id: string;
   label: string;
   isOpen?: boolean;
   venueKind?: VenueKind;
+  serviceKind?: 'fuel_station' | 'garage';
 }
 
 export interface HudSnapshot {
@@ -327,6 +341,9 @@ export interface HudSnapshot {
   missionsCompleted: number;
   dronesDestroyed: number;
   coresCollected: number;
+  relicsCollected: number;
+  totalRelics: number;
+  highestMissionUnlocked: number;
   missionState: MissionStateSnapshot;
   activeCutscene: ActiveCutsceneSnapshot | null;
   timeOfDayHours: number;
@@ -334,6 +351,7 @@ export interface HudSnapshot {
   settings: GameSettings;
   muted: boolean;
   playerX: number;
+  playerY: number;
   playerZ: number;
   playerHeading: number;
   cameraMode: CameraViewMode;

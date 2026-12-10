@@ -2,6 +2,15 @@ import * as THREE from 'three';
 import type { EnemyKind, EnterableVenueDef, VehicleKind, WeaponId } from './types';
 import type { BuildingFootprint } from './worldData';
 import {
+  AIRPORT_ZONE,
+  CENTRAL_PARK_ZONE,
+  HARBOUR_BASIN,
+  HARBOUR_PIERS,
+  MID_HIGHWAY_RADIUS,
+  PERIMETER_HIGHWAY_RADIUS,
+  type FlyoverDef,
+} from './worldExpansion';
+import {
   createFabricWeaveTexture,
   createLicensePlateTexture,
   createNeonSignTexture,
@@ -2211,6 +2220,166 @@ export function createBuildingGroup(
         group.add(tower, beacon);
       }
     }
+  } else if (b.style === 'airport_tower') {
+    const concreteMat = new THREE.MeshStandardMaterial({ color: 0xdbeafe, roughness: 0.45, metalness: 0.25 });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0x0ea5e9,
+      roughness: 0.1,
+      metalness: 0.4,
+      clearcoat: 0.9,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.45,
+    });
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.8, b.h * 0.74, 8), concreteMat);
+    shaft.position.y = b.h * 0.37;
+    shaft.castShadow = true;
+    group.add(shaft);
+
+    const cab = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 4.2, 4.4, 8), glassMat);
+    cab.position.y = b.h * 0.74 + 2.2;
+    group.add(cab);
+
+    const capRoof = new THREE.Mesh(new THREE.CylinderGeometry(6.2, 6.2, 0.65, 8), stoneMat);
+    capRoof.position.y = b.h * 0.74 + 4.65;
+    group.add(capRoof);
+
+    const radar = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.8, 0.7), trimMat);
+    radar.position.y = b.h * 0.74 + 6.0;
+    group.add(radar);
+  } else if (b.style === 'airport_hangar') {
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.55, metalness: 0.62 });
+    const archShell = new THREE.Mesh(new THREE.CylinderGeometry(b.d * 0.48, b.d * 0.48, b.w, 16, 1, false, 0, Math.PI), steelMat);
+    archShell.rotation.z = Math.PI / 2;
+    archShell.rotation.y = Math.PI / 2;
+    archShell.position.y = b.h * 0.35;
+    archShell.castShadow = true;
+    archShell.receiveShadow = true;
+    group.add(archShell);
+
+    const sideWall = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h * 0.38, b.d * 0.96), stoneMat);
+    sideWall.position.y = b.h * 0.19;
+    group.add(sideWall);
+
+    const bayDoor = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.72, b.h * 0.62, 0.4), trimMat);
+    bayDoor.position.set(0, b.h * 0.31, b.d * 0.48 + 0.1);
+    group.add(bayDoor);
+  } else if (b.style === 'harbour_crane') {
+    const craneSteel = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.48, metalness: 0.68 });
+    const legH = b.h * 0.78;
+    for (const sx of [-b.w * 0.42, b.w * 0.42]) {
+      for (const sz of [-b.d * 0.36, b.d * 0.36]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(1.1, legH, 1.1), craneSteel);
+        leg.position.set(sx, legH * 0.5, sz);
+        leg.castShadow = true;
+        group.add(leg);
+      }
+    }
+    const bridgeBeam = new THREE.Mesh(new THREE.BoxGeometry(b.w * 1.15, 1.8, b.d * 0.92), craneSteel);
+    bridgeBeam.position.y = legH;
+    group.add(bridgeBeam);
+
+    const boom = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.4, b.d * 1.65), trimMat);
+    boom.position.set(0, legH + 2.2, b.d * 0.2);
+    group.add(boom);
+
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.2, 3.2), stoneMat);
+    cab.position.set(0, legH - 2.0, 0);
+    group.add(cab);
+  } else if (b.style === 'mall') {
+    const atriumGlass = new THREE.MeshPhysicalMaterial({
+      color: 0x0f2b42,
+      map: sharedFacadeTex,
+      roughness: 0.14,
+      metalness: 0.4,
+      clearcoat: 0.85,
+    });
+    const baseHall = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h * 0.68, b.d), bodyMat);
+    baseHall.position.y = b.h * 0.34;
+    baseHall.castShadow = true;
+    baseHall.receiveShadow = true;
+    group.add(baseHall);
+
+    const skylight = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.72, b.h * 0.28, b.d * 0.68), atriumGlass);
+    skylight.position.y = b.h * 0.82;
+    group.add(skylight);
+
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(b.w + 2.2, 0.5, b.d + 2.2), trimMat);
+    canopy.position.y = 4.2;
+    group.add(canopy);
+  } else if (b.style === 'nightclub') {
+    const clubDark = new THREE.MeshStandardMaterial({ color: 0x0c0a18, roughness: 0.3, metalness: 0.7 });
+    const hall = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h * 0.86, b.d), clubDark);
+    hall.position.y = b.h * 0.43;
+    hall.castShadow = true;
+    group.add(hall);
+
+    for (const fy of [3.4, b.h * 0.56, b.h * 0.86]) {
+      const neonBand = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.55, 0.34, b.d + 0.55), trimMat);
+      neonBand.position.y = fy;
+      group.add(neonBand);
+    }
+    const vipMarquee = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.55, 0.6, 3.2), trimMat);
+    vipMarquee.position.set(0, 3.6, b.d * 0.5 + 1.4);
+    group.add(vipMarquee);
+  } else if (b.style === 'fuel_station') {
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(b.w, 0.65, b.d), stoneMat);
+    canopy.position.y = 5.4;
+    canopy.castShadow = true;
+    group.add(canopy);
+
+    const fascia = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.3, 0.42, b.d + 0.3), trimMat);
+    fascia.position.y = 5.72;
+    group.add(fascia);
+
+    for (const px of [-b.w * 0.34, b.w * 0.34]) {
+      for (const pz of [-b.d * 0.28, b.d * 0.28]) {
+        const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 5.4, 8), stoneMat);
+        pillar.position.set(px, 2.7, pz);
+        group.add(pillar);
+      }
+      const pump = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.8, 0.8), trimMat);
+      pump.position.set(px * 0.45, 0.9, 0);
+      group.add(pump);
+    }
+    const kiosk = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.38, 3.2, b.d * 0.4), bodyMat);
+    kiosk.position.set(0, 1.6, -b.d * 0.25);
+    group.add(kiosk);
+  } else if (b.style === 'garage') {
+    const metalMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.56, metalness: 0.6 });
+    const bay = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h * 0.86, b.d), metalMat);
+    bay.position.y = b.h * 0.43;
+    bay.castShadow = true;
+    group.add(bay);
+
+    for (const gx of [-b.w * 0.24, b.w * 0.24]) {
+      const shutter = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.36, 3.6, b.d + 0.16), shopGlowMat);
+      shutter.position.set(gx, 1.85, 0);
+      group.add(shutter);
+    }
+    const roofTrim = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.4, 0.38, b.d + 0.4), trimMat);
+    roofTrim.position.y = b.h * 0.86;
+    group.add(roofTrim);
+  } else if (b.style === 'park_pavilion') {
+    const sandstone = new THREE.MeshStandardMaterial({ color: 0xb47b52, roughness: 0.78 });
+    const copperDome = new THREE.MeshStandardMaterial({ color: 0x059669, roughness: 0.35, metalness: 0.6 });
+    for (const sx of [-b.w * 0.38, b.w * 0.38]) {
+      for (const sz of [-b.d * 0.36, b.d * 0.36]) {
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, b.h * 0.65, 10), sandstone);
+        col.position.set(sx, b.h * 0.325, sz);
+        col.castShadow = true;
+        group.add(col);
+      }
+    }
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(b.w, 0.55, b.d), sandstone);
+    deck.position.y = b.h * 0.66;
+    group.add(deck);
+
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(Math.min(b.w, b.d) * 0.34, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.6),
+      copperDome,
+    );
+    dome.position.y = b.h * 0.68;
+    group.add(dome);
   } else {
     const tower = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), bodyMat);
     tower.position.y = b.h * 0.5;
@@ -2351,6 +2520,46 @@ export function createCorePickup(): THREE.Group {
   return g;
 }
 
+export function createExplorationRelicPickup(): THREE.Group {
+  const g = new THREE.Group();
+  const prismMat = new THREE.MeshStandardMaterial({
+    color: 0xec4899,
+    emissive: 0xd946ef,
+    emissiveIntensity: 1.6,
+    roughness: 0.14,
+    metalness: 0.78,
+  });
+  const orbitMat = new THREE.MeshStandardMaterial({
+    color: 0xfbbf24,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 1.4,
+    roughness: 0.2,
+    metalness: 0.65,
+  });
+  const baseMat = new THREE.MeshStandardMaterial({
+    color: 0x22d3ee,
+    emissive: 0x06b6d4,
+    emissiveIntensity: 1.2,
+    roughness: 0.25,
+  });
+
+  const prism = new THREE.Mesh(new THREE.OctahedronGeometry(0.66, 1), prismMat);
+  prism.position.y = 1.45;
+  g.add(prism);
+
+  const ringOuter = new THREE.Mesh(new THREE.TorusGeometry(0.98, 0.07, 8, 24), orbitMat);
+  ringOuter.position.y = 1.45;
+  ringOuter.rotation.x = Math.PI / 3;
+  g.add(ringOuter);
+
+  const ringInner = new THREE.Mesh(new THREE.TorusGeometry(0.76, 0.05, 8, 20), baseMat);
+  ringInner.position.y = 1.45;
+  ringInner.rotation.y = Math.PI / 4;
+  g.add(ringInner);
+
+  return g;
+}
+
 /**
  * Monumental Sci-Fi Taj Mahal ("Taj-2099") placed on the North horizon
  * with Makrana marble facade, LatheGeometry onion dome, 4 corner minarets,
@@ -2359,6 +2568,7 @@ export function createCorePickup(): THREE.Group {
 export function createTajMahalMonument(
   marbleTex: THREE.CanvasTexture,
   waterTex: THREE.CanvasTexture,
+  includeWaterMesh = true,
 ): { group: THREE.Group; halo: THREE.Mesh } {
   const group = new THREE.Group();
 
@@ -2418,10 +2628,21 @@ export function createTajMahalMonument(
   gardenBase.receiveShadow = true;
   group.add(gardenBase);
 
-  const charbaghPool = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 28), poolMat);
-  charbaghPool.rotation.x = -Math.PI / 2;
-  charbaghPool.position.set(0, 0.44, 26);
-  group.add(charbaghPool);
+  if (includeWaterMesh) {
+    const charbaghPool = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 28), poolMat);
+    charbaghPool.rotation.x = -Math.PI / 2;
+    charbaghPool.position.set(0, 0.44, 26);
+    group.add(charbaghPool);
+  } else {
+    // Dark granite pool basin floor slightly beneath WaterSystem surface for depth absorption
+    const poolBed = new THREE.Mesh(
+      new THREE.PlaneGeometry(7.6, 28),
+      new THREE.MeshStandardMaterial({ color: 0x0b1a24, roughness: 0.85, metalness: 0.1 }),
+    );
+    poolBed.rotation.x = -Math.PI / 2;
+    poolBed.position.set(0, 0.36, 26);
+    group.add(poolBed);
+  }
 
   for (const sx of [-4.4, 4.4]) {
     const curb = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.25, 28), marbleMat);
@@ -2551,6 +2772,7 @@ export function createTajMahalMonument(
  */
 export function createGangaRiverAndGhats(
   waterTex: THREE.CanvasTexture,
+  includeWaterMesh = true,
 ): { group: THREE.Group; floatingDiyas: THREE.Group[] } {
   const group = new THREE.Group();
   const floatingDiyas: THREE.Group[] = [];
@@ -2591,21 +2813,23 @@ export function createGangaRiverAndGhats(
     metalness: 0.82,
   });
 
-  // Luminous Ganga River Channel (North-South at x = 89, spanning z = -195..195)
-  const river = new THREE.Mesh(new THREE.PlaneGeometry(38, 390), waterMat);
-  river.rotation.x = -Math.PI / 2;
-  river.position.set(89, -0.35, 0);
-  group.add(river);
+  // Luminous Ganga River Channel (North-South at x = 89, spanning z = -920..920)
+  if (includeWaterMesh) {
+    const river = new THREE.Mesh(new THREE.PlaneGeometry(38, 1840), waterMat);
+    river.rotation.x = -Math.PI / 2;
+    river.position.set(89, -0.35, 0);
+    group.add(river);
+  }
 
   // Drivable East Waterfront Quay bordering Sangam Beach Promenade (x = 107.5..112.5)
-  const eastQuay = new THREE.Mesh(new THREE.BoxGeometry(5.5, 0.35, 360), trimStoneMat);
+  const eastQuay = new THREE.Mesh(new THREE.BoxGeometry(5.5, 0.35, 1800), trimStoneMat);
   eastQuay.position.set(109.5, -0.08, 0);
   eastQuay.receiveShadow = true;
   group.add(eastQuay);
 
-  // Stepped Varanasi Ghats (x = 65..72)
+  // Stepped Varanasi Ghats (x = 65..72) extending along urban corridor
   for (let s = 0; s < 4; s++) {
-    const step = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.25, 220), s % 2 === 0 ? ghatStoneMat : trimStoneMat);
+    const step = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.25, 1680), s % 2 === 0 ? ghatStoneMat : trimStoneMat);
     step.position.set(65.2 + s * 1.8, 0.02 - s * 0.14, 0);
     step.receiveShadow = true;
     group.add(step);
@@ -2673,7 +2897,7 @@ export function createGangaRiverAndGhats(
   }
   group.add(bridge);
 
-  // Twin Outer Expressway Ganga Bridges at ring intersections (x = 89, z = +-83.4)
+  // Twin Inner Expressway Ganga Bridges (x = 89, z = +-83.4)
   for (const [bz, yaw] of [[-83.4, 0.81], [83.4, -0.81]] as [number, number][]) {
     const expBridge = new THREE.Group();
     expBridge.position.set(89, 0, bz);
@@ -2687,6 +2911,41 @@ export function createGangaRiverAndGhats(
       expBridge.add(girder);
     }
     group.add(expBridge);
+  }
+
+  // Outer Secondary Avenue Bridges across Cyber-Ganga (z = +-240, z = +-520)
+  for (const bz of [-520, -240, 240, 520]) {
+    const aveBridge = new THREE.Group();
+    aveBridge.position.set(89, 0, bz);
+    const aveDeck = new THREE.Mesh(new THREE.BoxGeometry(49, 0.6, 16.0), bridgeSteelMat);
+    aveDeck.position.y = -0.16;
+    aveBridge.add(aveDeck);
+    for (const pz of [-7.8, 7.8]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(49, 0.55, 0.35), saffronGlowMat);
+      rail.position.set(0, 0.75, pz);
+      aveBridge.add(rail);
+    }
+    group.add(aveBridge);
+  }
+
+  // Mid-Ring (r=420) & Perimeter-Ring (r=780) Bridges across Cyber-Ganga (x=89)
+  for (const rad of [MID_HIGHWAY_RADIUS, PERIMETER_HIGHWAY_RADIUS]) {
+    const bz = Math.sqrt(rad * rad - 89 * 89);
+    const yaw = Math.atan2(bz, 89);
+    for (const signZ of [-1, 1]) {
+      const ringBridge = new THREE.Group();
+      ringBridge.position.set(89, 0, signZ * bz);
+      ringBridge.rotation.y = signZ * (Math.PI / 2 - yaw);
+      const rDeck = new THREE.Mesh(new THREE.BoxGeometry(52, 0.6, 18.0), bridgeSteelMat);
+      rDeck.position.y = -0.14;
+      ringBridge.add(rDeck);
+      for (const pz of [-8.7, 8.7]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(52, 0.7, 0.38), cyanGlowMat);
+        rail.position.set(0, 0.8, pz);
+        ringBridge.add(rail);
+      }
+      group.add(ringBridge);
+    }
   }
 
   // Floating Glowing Ganga Diyas & Wooden River Boats
@@ -2717,6 +2976,7 @@ export function createGangaRiverAndGhats(
  */
 export function createDalLakeOasis(
   waterTex: THREE.CanvasTexture,
+  includeWaterMesh = true,
 ): { group: THREE.Group; boats: THREE.Group[] } {
   const group = new THREE.Group();
   const boats: THREE.Group[] = [];
@@ -2753,10 +3013,12 @@ export function createDalLakeOasis(
   rim.position.y = 0.02;
   group.add(rim);
 
-  const lake = new THREE.Mesh(new THREE.PlaneGeometry(21.6, 17.6), waterMat);
-  lake.rotation.x = -Math.PI / 2;
-  lake.position.y = 0.16;
-  group.add(lake);
+  if (includeWaterMesh) {
+    const lake = new THREE.Mesh(new THREE.PlaneGeometry(21.6, 17.6), waterMat);
+    lake.rotation.x = -Math.PI / 2;
+    lake.position.y = 0.16;
+    group.add(lake);
+  }
 
   // Floating Dal Houseboat Pavilion (North-West corner of Dal Lake)
   const houseboat = new THREE.Group();
@@ -3423,21 +3685,21 @@ export function createSangamBeachStage(): THREE.Group {
     emissiveIntensity: 1.2,
   });
 
-  // Golden Sand Waterfront Strip cleanly east of Surya Ring Expressway (x = 138..184)
-  const sand = new THREE.Mesh(new THREE.PlaneGeometry(46, 250), sandMat);
+  // Golden Sand Waterfront Strip cleanly east of Surya Ring Expressway (x = 138..204, z = -600..220)
+  const sand = new THREE.Mesh(new THREE.PlaneGeometry(64, 820), sandMat);
   sand.rotation.x = -Math.PI / 2;
-  sand.position.set(161, 0.03, 0);
+  sand.position.set(170, 0.03, -190);
   sand.receiveShadow = true;
   g.add(sand);
 
   // Coastal Boardwalk Promenade bordering Expressway East Curb (x = 130..138)
-  const boardwalk = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.16, 230), boardwalkMat);
-  boardwalk.position.set(134, 0.075, 0);
+  const boardwalk = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.16, 780), boardwalkMat);
+  boardwalk.position.set(134, 0.075, -180);
   boardwalk.receiveShadow = true;
   g.add(boardwalk);
 
-  const boardEdge = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.2, 230), trimMat);
-  boardEdge.position.set(130.0, 0.1, 0);
+  const boardEdge = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.2, 780), trimMat);
+  boardEdge.position.set(130.0, 0.1, -180);
   g.add(boardEdge);
 
   // Waterfront Viewing Pier jutting over Cyber-Ganga South
@@ -3447,6 +3709,229 @@ export function createSangamBeachStage(): THREE.Group {
 
   return g;
 }
+
+export function createVayuAirportStage(): THREE.Group {
+  const g = new THREE.Group();
+  const tarmacMat = new THREE.MeshStandardMaterial({ color: 0x161b26, roughness: 0.85, metalness: 0.12 });
+  const runwayMat = new THREE.MeshStandardMaterial({ color: 0x0b0f17, roughness: 0.72, metalness: 0.16 });
+  const stripeMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+  const taxiYellowMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
+  const edgeBlueMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 1.9 });
+
+  const w = AIRPORT_ZONE.maxX - AIRPORT_ZONE.minX;
+  const d = AIRPORT_ZONE.maxZ - AIRPORT_ZONE.minZ;
+  const apron = new THREE.Mesh(new THREE.PlaneGeometry(w, d), tarmacMat);
+  apron.rotation.x = -Math.PI / 2;
+  apron.position.set((AIRPORT_ZONE.minX + AIRPORT_ZONE.maxX) * 0.5, 0.03, (AIRPORT_ZONE.minZ + AIRPORT_ZONE.maxZ) * 0.5);
+  apron.receiveShadow = true;
+  g.add(apron);
+
+  const rwLen = AIRPORT_ZONE.runwayMaxX - AIRPORT_ZONE.runwayMinX;
+  const rwW = AIRPORT_ZONE.runwayHalfW * 2;
+  const rwCx = (AIRPORT_ZONE.runwayMinX + AIRPORT_ZONE.runwayMaxX) * 0.5;
+  const rwCz = AIRPORT_ZONE.runwayCenterZ;
+  const runway = new THREE.Mesh(new THREE.PlaneGeometry(rwLen, rwW), runwayMat);
+  runway.rotation.x = -Math.PI / 2;
+  runway.position.set(rwCx, 0.045, rwCz);
+  runway.receiveShadow = true;
+  g.add(runway);
+
+  // Centerline dashes + edge lighting (instanced for minimal draw calls)
+  const dashGeo = new THREE.PlaneGeometry(14, 1.1);
+  dashGeo.rotateX(-Math.PI / 2);
+  const dashCount = 16;
+  const dashes = new THREE.InstancedMesh(dashGeo, stripeMat, dashCount);
+  const lightGeo = new THREE.BoxGeometry(0.45, 0.35, 0.45);
+  const lights = new THREE.InstancedMesh(lightGeo, edgeBlueMat, dashCount * 2);
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < dashCount; i++) {
+    const lx = AIRPORT_ZONE.runwayMinX + 22 + i * ((rwLen - 44) / (dashCount - 1));
+    dummy.position.set(lx, 0.06, rwCz);
+    dummy.updateMatrix();
+    dashes.setMatrixAt(i, dummy.matrix);
+    dummy.position.set(lx, 0.18, rwCz - AIRPORT_ZONE.runwayHalfW);
+    dummy.updateMatrix();
+    lights.setMatrixAt(i * 2, dummy.matrix);
+    dummy.position.set(lx, 0.18, rwCz + AIRPORT_ZONE.runwayHalfW);
+    dummy.updateMatrix();
+    lights.setMatrixAt(i * 2 + 1, dummy.matrix);
+  }
+  dashes.instanceMatrix.needsUpdate = true;
+  lights.instanceMatrix.needsUpdate = true;
+  g.add(dashes, lights);
+
+  // Taxiway connector strips
+  for (const tx of [360, 440, 520]) {
+    const taxi = new THREE.Mesh(new THREE.PlaneGeometry(10, 68), taxiYellowMat);
+    taxi.rotation.x = -Math.PI / 2;
+    taxi.position.set(tx, 0.05, rwCz + 42);
+    g.add(taxi);
+  }
+
+  // Runway 09/27 approach threshold beacons (instanced warm amber lights at ends)
+  const thresholdMat = new THREE.MeshStandardMaterial({
+    color: 0xfbbf24,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 2.2,
+  });
+  const thresholdGeo = new THREE.BoxGeometry(0.65, 0.55, 0.65);
+  const thresholds = new THREE.InstancedMesh(thresholdGeo, thresholdMat, 12);
+  let tIdx = 0;
+  for (const endX of [AIRPORT_ZONE.runwayMinX + 4, AIRPORT_ZONE.runwayMaxX - 4]) {
+    for (let s = -2.5; s <= 2.5; s += 1) {
+      dummy.position.set(endX, 0.28, rwCz + s * 6.8);
+      dummy.updateMatrix();
+      thresholds.setMatrixAt(tIdx++, dummy.matrix);
+    }
+  }
+  thresholds.instanceMatrix.needsUpdate = true;
+  g.add(thresholds);
+
+  return g;
+}
+
+export function createSangamHarbourStage(): THREE.Group {
+  const g = new THREE.Group();
+  const quayMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.78, metalness: 0.18 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xd97706, emissiveIntensity: 0.65 });
+
+  // Harbour Concrete Quay Perimeter Framing the Basin
+  const northQuay = new THREE.Mesh(new THREE.BoxGeometry(560, 0.8, 12), quayMat);
+  northQuay.position.set(530, -0.05, HARBOUR_BASIN.minZ - 6);
+  const westQuay = new THREE.Mesh(new THREE.BoxGeometry(14, 0.8, 432), quayMat);
+  westQuay.position.set(HARBOUR_BASIN.minX - 7, -0.05, 530);
+  const southQuay = new THREE.Mesh(new THREE.BoxGeometry(560, 0.8, 12), quayMat);
+  southQuay.position.set(530, -0.05, HARBOUR_BASIN.maxZ + 6);
+  g.add(northQuay, westQuay, southQuay);
+
+  // Drivable Container Piers jutting into Deep Harbour
+  for (const p of HARBOUR_PIERS) {
+    const pw = p.maxX - p.minX;
+    const pd = p.maxZ - p.minZ;
+    const cx = (p.minX + p.maxX) * 0.5;
+    const cz = (p.minZ + p.maxZ) * 0.5;
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(pw, 0.9, pd), quayMat);
+    deck.position.set(cx, -0.1, cz);
+    deck.receiveShadow = true;
+    g.add(deck);
+
+    const edge = new THREE.Mesh(new THREE.BoxGeometry(pw, 0.25, 0.45), trimMat);
+    edge.position.set(cx, 0.42, cz - pd * 0.5 + 0.3);
+    g.add(edge);
+  }
+
+  // Instanced Harbour Cargo Containers along the Piers
+  const contGeo = new THREE.BoxGeometry(2.8, 2.8, 6.2);
+  const contMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7, metalness: 0.35 });
+  const count = 18;
+  const inst = new THREE.InstancedMesh(contGeo, contMat, count);
+  const dummy = new THREE.Object3D();
+  const tint = new THREE.Color();
+  for (let i = 0; i < count; i++) {
+    const pier = HARBOUR_PIERS[i % 2];
+    const x = pier.minX + 42 + Math.floor(i / 2) * 30;
+    const z = (pier.minZ + pier.maxZ) * 0.5 + (i % 3 === 0 ? -9 : 9);
+    dummy.position.set(x, 1.75, z);
+    dummy.rotation.set(0, Math.PI / 2, 0);
+    dummy.updateMatrix();
+    inst.setMatrixAt(i, dummy.matrix);
+    tint.setHex(i % 3 === 0 ? 0xea580c : i % 3 === 1 ? 0x0284c7 : 0x059669);
+    inst.setColorAt(i, tint);
+  }
+  inst.instanceMatrix.needsUpdate = true;
+  if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+  g.add(inst);
+
+  return g;
+}
+
+export function createCentralParkStage(): THREE.Group {
+  const g = new THREE.Group();
+  const grassMat = new THREE.MeshStandardMaterial({ color: 0x133822, roughness: 0.92, metalness: 0.02 });
+  const pathMat = new THREE.MeshStandardMaterial({ color: 0x6b5b4b, roughness: 0.85 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0x8b6e52, roughness: 0.78 });
+  const waterGlow = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x06b6d4, emissiveIntensity: 1.4 });
+
+  const pw = CENTRAL_PARK_ZONE.maxX - CENTRAL_PARK_ZONE.minX;
+  const pd = CENTRAL_PARK_ZONE.maxZ - CENTRAL_PARK_ZONE.minZ;
+  const cx = (CENTRAL_PARK_ZONE.minX + CENTRAL_PARK_ZONE.maxX) * 0.5;
+  const cz = (CENTRAL_PARK_ZONE.minZ + CENTRAL_PARK_ZONE.maxZ) * 0.5;
+
+  const lawn = new THREE.Mesh(new THREE.PlaneGeometry(pw, pd), grassMat);
+  lawn.rotation.x = -Math.PI / 2;
+  lawn.position.set(cx, 0.032, cz);
+  lawn.receiveShadow = true;
+  g.add(lawn);
+
+  // Cross walkways & circular lake promenade
+  const pathNS = new THREE.Mesh(new THREE.PlaneGeometry(8, pd - 12), pathMat);
+  pathNS.rotation.x = -Math.PI / 2;
+  pathNS.position.set(cx, 0.045, cz);
+  const pathEW = new THREE.Mesh(new THREE.PlaneGeometry(pw - 12, 8), pathMat);
+  pathEW.rotation.x = -Math.PI / 2;
+  pathEW.position.set(cx, 0.046, cz);
+  g.add(pathNS, pathEW);
+
+  const lakePromenade = new THREE.Mesh(
+    new THREE.RingGeometry(CENTRAL_PARK_ZONE.lakeRadius, CENTRAL_PARK_ZONE.lakeRadius + 6, 48),
+    rimMat,
+  );
+  lakePromenade.rotation.x = -Math.PI / 2;
+  lakePromenade.position.set(CENTRAL_PARK_ZONE.lakeX, 0.055, CENTRAL_PARK_ZONE.lakeZ);
+  g.add(lakePromenade);
+
+  // Central Botanical Fountain Spire
+  const fountain = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 2.2, 4.2, 12), rimMat);
+  fountain.position.set(CENTRAL_PARK_ZONE.lakeX, 2.1, CENTRAL_PARK_ZONE.lakeZ);
+  const spire = new THREE.Mesh(new THREE.ConeGeometry(0.9, 3.2, 8), waterGlow);
+  spire.position.set(CENTRAL_PARK_ZONE.lakeX, 5.4, CENTRAL_PARK_ZONE.lakeZ);
+  g.add(fountain, spire);
+
+  return g;
+}
+
+export function createFlyoverOverpass(f: FlyoverDef): THREE.Group {
+  const g = new THREE.Group();
+  g.position.set(f.x, 0, f.z);
+  g.rotation.y = f.yaw;
+
+  const deckMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.72, metalness: 0.35 });
+  const railMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xd97706, emissiveIntensity: 0.9 });
+
+  const flatLen = f.length * 0.42;
+  const rampLen = (f.length - flatLen) * 0.5;
+  const rampSlope = Math.atan2(f.deckY, rampLen);
+  const rampHyp = Math.hypot(rampLen, f.deckY);
+
+  const centerDeck = new THREE.Mesh(new THREE.BoxGeometry(f.width, 0.7, flatLen), deckMat);
+  centerDeck.position.y = f.deckY - 0.35;
+  centerDeck.receiveShadow = true;
+  g.add(centerDeck);
+
+  for (const endSign of [-1, 1]) {
+    const ramp = new THREE.Mesh(new THREE.BoxGeometry(f.width, 0.65, rampHyp), deckMat);
+    ramp.position.set(0, f.deckY * 0.5 - 0.3, endSign * (flatLen * 0.5 + rampLen * 0.5));
+    ramp.rotation.x = endSign * rampSlope;
+    ramp.receiveShadow = true;
+    g.add(ramp);
+
+    for (const sideSign of [-1, 1]) {
+      const pier = new THREE.Mesh(new THREE.BoxGeometry(1.4, f.deckY, 1.4), deckMat);
+      pier.position.set(sideSign * (f.width * 0.5 - 0.8), f.deckY * 0.5, endSign * 18);
+      pier.castShadow = true;
+      g.add(pier);
+    }
+  }
+
+  for (const sideSign of [-1, 1]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.6, flatLen), railMat);
+    rail.position.set(sideSign * (f.width * 0.5 - 0.2), f.deckY + 0.3, 0);
+    g.add(rail);
+  }
+
+  return g;
+}
+
 
 
 

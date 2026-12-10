@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
+import { detectIsTouchDevice, useViewportMetrics } from './components/deviceDetect';
 import { SuryaEngine } from './game/SuryaEngine';
 import { CAMPAIGN_MISSIONS, DEFAULT_GAME_SETTINGS } from './game/storyData';
 import type { GameSettings, HudSnapshot, WeaponId } from './game/types';
@@ -64,6 +65,9 @@ const INITIAL_HUD: HudSnapshot = {
   missionsCompleted: 0,
   dronesDestroyed: 0,
   coresCollected: 0,
+  relicsCollected: 0,
+  totalRelics: 10,
+  highestMissionUnlocked: 0,
   missionState: {
     missionId: FIRST_MISSION.id,
     code: FIRST_MISSION.code,
@@ -78,6 +82,12 @@ const INITIAL_HUD: HudSnapshot = {
     waypointX: FIRST_STEP.targetX,
     waypointY: FIRST_STEP.targetY,
     waypointZ: FIRST_STEP.targetZ,
+    waypointIsAirborne: FIRST_STEP.targetY > 3.5,
+    waypointVerticalDelta: Math.round(FIRST_STEP.targetY),
+    waypointBearingDeg: 0,
+    waypointScreenX: null,
+    waypointScreenY: null,
+    waypointOnScreen: false,
     distanceMeters: 0,
     isFreeRoam: false,
     failReason: null,
@@ -88,6 +98,7 @@ const INITIAL_HUD: HudSnapshot = {
   settings: { ...DEFAULT_GAME_SETTINGS },
   muted: false,
   playerX: 0,
+  playerY: 0,
   playerZ: 14,
   playerHeading: Math.PI,
   cameraMode: 'third_person',
@@ -102,6 +113,7 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [webglError, setWebglError] = useState(false);
+  const viewport = useViewportMetrics();
 
   const hudSetterRef = useRef(setHud);
   hudSetterRef.current = setHud;
@@ -122,6 +134,7 @@ export default function App() {
         },
         autostart,
       );
+      engine.setTouchAimMode(detectIsTouchDevice());
       engineRef.current = engine;
     } catch {
       setWebglError(true);
@@ -133,8 +146,20 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    engineRef.current?.setTouchAimMode(viewport.isTouchDevice);
+  }, [viewport.isTouchDevice]);
+
   const handleStart = useCallback(() => {
     engineRef.current?.startGame();
+  }, []);
+
+  const handleStartMission = useCallback((idx: number) => {
+    engineRef.current?.startMissionByIndex(idx);
+  }, []);
+
+  const handleStartFreeRoam = useCallback(() => {
+    engineRef.current?.startFreeRoam();
   }, []);
 
   const handleResume = useCallback(() => {
@@ -203,6 +228,10 @@ export default function App() {
     engineRef.current?.triggerFlightToggleAction();
   }, []);
 
+  const handleToggleHover = useCallback(() => {
+    engineRef.current?.triggerHoverToggleAction();
+  }, []);
+
   const handleInteract = useCallback(() => {
     engineRef.current?.triggerInteractAction();
   }, []);
@@ -231,13 +260,44 @@ export default function App() {
     engineRef.current?.selectWeapon(id);
   }, []);
 
+  const handleVirtualMove = useCallback((x: number, y: number, sprint: boolean) => {
+    engineRef.current?.setVirtualMove(x, y, sprint);
+  }, []);
+
+  const handleVirtualFire = useCallback((active: boolean) => {
+    engineRef.current?.setVirtualFire(active);
+  }, []);
+
+  const handleTouchLookDelta = useCallback((dx: number, dy: number) => {
+    engineRef.current?.addTouchLookDelta(dx, dy);
+  }, []);
+
+  const handleVirtualJump = useCallback(() => {
+    engineRef.current?.triggerVirtualJump();
+  }, []);
+
+  const handleVirtualRoll = useCallback(() => {
+    engineRef.current?.triggerVirtualRoll();
+  }, []);
+
+  const handleVirtualCrouch = useCallback(() => {
+    engineRef.current?.triggerVirtualCrouch();
+  }, []);
+
+  const handleVirtualVehicleControls = useCallback(
+    (opts: { ascend?: boolean; descend?: boolean; boost?: boolean; handbrake?: boolean }) => {
+      engineRef.current?.setVirtualVehicleControls(opts);
+    },
+    [],
+  );
+
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-[#090b14]">
+    <main className="relative w-screen h-[100dvh] overflow-hidden bg-[#090b14]">
       {/* Isolated WebGL mount container */}
       <div
         ref={mountRef}
         data-testid="three-canvas-container"
-        className="absolute inset-0 w-full h-full"
+        className="touch-game-surface absolute inset-0 w-full h-full"
       />
 
       {webglError ? (
@@ -255,7 +315,12 @@ export default function App() {
         <GameHud
           hud={hud}
           settingsOpen={settingsOpen}
+          isTouchDevice={viewport.isTouchDevice}
+          isCompactPhone={viewport.isCompactPhone}
+          isShortLandscape={viewport.isShortLandscape}
           onStart={handleStart}
+          onStartMission={handleStartMission}
+          onStartFreeRoam={handleStartFreeRoam}
           onResume={handleResume}
           onRestart={handleRestart}
           onTitle={handleTitle}
@@ -269,6 +334,7 @@ export default function App() {
           onSkipCutscene={handleSkipCutscene}
           onBoardVehicle={handleBoardVehicle}
           onToggleFlight={handleToggleFlight}
+          onToggleHover={handleToggleHover}
           onInteract={handleInteract}
           onCloseVenue={handleCloseVenue}
           onBuyShopItem={handleBuyShopItem}
@@ -276,6 +342,13 @@ export default function App() {
           onTrainGym={handleTrainGym}
           onRestSafehouse={handleRestSafehouse}
           onSelectWeapon={handleSelectWeapon}
+          onVirtualMove={handleVirtualMove}
+          onVirtualFire={handleVirtualFire}
+          onTouchLookDelta={handleTouchLookDelta}
+          onVirtualJump={handleVirtualJump}
+          onVirtualRoll={handleVirtualRoll}
+          onVirtualCrouch={handleVirtualCrouch}
+          onVirtualVehicleControls={handleVirtualVehicleControls}
         />
       )}
     </main>

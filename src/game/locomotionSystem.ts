@@ -1,4 +1,12 @@
-export type WaterZoneKind = 'none' | 'ganga' | 'dal_lake';
+import {
+  CENTRAL_PARK_ZONE,
+  HARBOUR_BASIN,
+  HARBOUR_PIERS,
+  MID_HIGHWAY_RADIUS,
+  PERIMETER_HIGHWAY_RADIUS,
+} from './worldExpansion';
+
+export type WaterZoneKind = 'none' | 'ganga' | 'dal_lake' | 'park_lake' | 'harbour';
 
 export interface WaterSample {
   inWater: boolean;
@@ -35,11 +43,24 @@ export function isOnGangaBridgeOrPier(x: number, z: number): boolean {
   if (x >= 64.5 && x <= 113.5 && Math.abs(z) <= 6.2) {
     return true;
   }
+  // Secondary East-West Avenue Bridges at z = +-240 and z = +-520
+  if (
+    x >= 64.5 &&
+    x <= 113.5 &&
+    (Math.abs(Math.abs(z) - 240) <= 8.5 || Math.abs(Math.abs(z) - 520) <= 8.5)
+  ) {
+    return true;
+  }
   // Waterfront Viewing Pier jutting from East Shore at z = 42
   if (x >= 97.8 && x <= 112.5 && z >= 38.0 && z <= 46.0) {
     return true;
   }
-  // Twin Outer Surya Ring Expressway Bridges
+  // Mid-City (r=420) and Grand Trunk Perimeter (r=780) Ring Bridges over Cyber-Ganga
+  const r = Math.hypot(x, z);
+  if (Math.abs(r - MID_HIGHWAY_RADIUS) <= 9.5 || Math.abs(r - PERIMETER_HIGHWAY_RADIUS) <= 10.5) {
+    return true;
+  }
+  // Twin Inner Surya Ring Expressway Bridges (r=122)
   const dx = x - 89;
   for (const b of EXPRESSWAY_BRIDGE_CENTERS) {
     const dz = z - b.bz;
@@ -54,12 +75,25 @@ export function isOnGangaBridgeOrPier(x: number, z: number): boolean {
   return false;
 }
 
+export function isOnHarbourPierOrCauseway(x: number, z: number): boolean {
+  for (const p of HARBOUR_PIERS) {
+    if (x >= p.minX && x <= p.maxX && z >= p.minZ && z <= p.maxZ) {
+      return true;
+    }
+  }
+  const r = Math.hypot(x, z);
+  if (Math.abs(r - PERIMETER_HIGHWAY_RADIUS) <= 10.5) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * Samples water zones (Cyber-Ganga channel & Dal Lake oasis) while keeping
- * bridges, ghats, and piers cleanly walkable and dry.
+ * Samples water zones (Cyber-Ganga channel, Dal Lake oasis, Central Park lake, and Sangam Harbour)
+ * while keeping bridges, ghats, and container piers cleanly walkable and dry.
  */
 export function getWaterSampleAt(x: number, z: number): WaterSample {
-  if (x >= 71.2 && x <= 106.9 && Math.abs(z) <= 192 && !isOnGangaBridgeOrPier(x, z)) {
+  if (x >= 71.2 && x <= 106.9 && Math.abs(z) <= 915 && !isOnGangaBridgeOrPier(x, z)) {
     const bankDist = Math.min(x - 71.2, 106.9 - x);
     const depth = bankDist < 2.2 ? 0.55 : 1.15;
     return {
@@ -77,6 +111,40 @@ export function getWaterSampleAt(x: number, z: number): WaterSample {
       zone: 'dal_lake',
       surfaceY: 0.24,
       depth: 0.48,
+    };
+  }
+
+  // Surya Central Park Botanical Lake
+  const parkLakeDist = Math.hypot(x - CENTRAL_PARK_ZONE.lakeX, z - CENTRAL_PARK_ZONE.lakeZ);
+  if (parkLakeDist <= CENTRAL_PARK_ZONE.lakeRadius) {
+    const shoreDist = CENTRAL_PARK_ZONE.lakeRadius - parkLakeDist;
+    return {
+      inWater: true,
+      zone: 'park_lake',
+      surfaceY: 0.08,
+      depth: shoreDist < 3 ? 0.45 : 0.88,
+    };
+  }
+
+  // Sangam Deep Harbour Basin (with walkable concrete container piers & perimeter causeway bridge)
+  if (
+    x >= HARBOUR_BASIN.minX &&
+    x <= HARBOUR_BASIN.maxX &&
+    z >= HARBOUR_BASIN.minZ &&
+    z <= HARBOUR_BASIN.maxZ &&
+    !isOnHarbourPierOrCauseway(x, z)
+  ) {
+    const edgeDist = Math.min(
+      x - HARBOUR_BASIN.minX,
+      HARBOUR_BASIN.maxX - x,
+      z - HARBOUR_BASIN.minZ,
+      HARBOUR_BASIN.maxZ - z,
+    );
+    return {
+      inWater: true,
+      zone: 'harbour',
+      surfaceY: -0.35,
+      depth: edgeDist < 3.0 ? 0.65 : 1.45,
     };
   }
 

@@ -3,12 +3,14 @@ import type { ActiveCutsceneSnapshot } from '../game/types';
 
 interface CutsceneOverlayProps {
   cutscene: ActiveCutsceneSnapshot;
+  isTouchDevice?: boolean;
   onNext: () => void;
   onSkip: () => void;
 }
 
 export const CutsceneOverlay: React.FC<CutsceneOverlayProps> = ({
   cutscene,
+  isTouchDevice = false,
   onNext,
   onSkip,
 }) => {
@@ -20,20 +22,20 @@ export const CutsceneOverlay: React.FC<CutsceneOverlayProps> = ({
       className="fixed inset-0 z-30 pointer-events-none flex flex-col justify-between"
     >
       {/* Top Cinema Letterbox Bar */}
-      <div className="bg-[#050811] border-b border-amber-500/25 px-5 py-3.5 md:px-10 md:py-4 flex items-center justify-between gap-4 pointer-events-auto">
+      <div className="bg-[#050811] border-b border-amber-500/25 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 md:px-10 md:py-4 flex items-center justify-between gap-3 pointer-events-auto">
         <div className="min-w-0">
-          <div className="text-[11px] font-bold uppercase tracking-[0.22em] text-amber-400">
+          <div className="text-[10px] sm:text-[11px] font-bold uppercase tracking-[0.2em] text-amber-400 truncate">
             Surya Nagar 2099 · Story Scene
           </div>
-          <h2 className="font-display text-base md:text-xl font-bold text-white truncate">
+          <h2 className="font-display text-sm sm:text-base md:text-xl font-bold text-white truncate">
             {cutscene.title}
           </h2>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           <span
             data-testid="cutscene-beat-counter"
-            className="text-xs font-mono-tabular font-semibold text-slate-300 bg-slate-900 border border-slate-700/80 px-2.5 py-1 rounded"
+            className="text-xs font-mono-tabular font-semibold text-slate-300 bg-slate-900 border border-slate-700/80 px-2.5 py-1 rounded whitespace-nowrap"
           >
             {cutscene.beatIndex + 1} / {cutscene.totalBeats}
           </span>
@@ -41,17 +43,17 @@ export const CutsceneOverlay: React.FC<CutsceneOverlayProps> = ({
             type="button"
             data-testid="skip-cutscene-btn"
             onClick={onSkip}
-            className="px-3.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-semibold border border-slate-700 cursor-pointer transition-colors whitespace-nowrap"
+            className="min-h-[40px] sm:min-h-0 px-3.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-semibold border border-slate-700 cursor-pointer transition-colors whitespace-nowrap shrink-0"
           >
-            Skip Cutscene [Esc]
+            {isTouchDevice ? 'Skip' : 'Skip Cutscene [Esc]'}
           </button>
         </div>
       </div>
 
       {/* Bottom Cinema Letterbox Bar & Dialogue */}
-      <div className="bg-[#050811] border-t border-amber-500/25 px-5 pt-4 pb-5 md:px-12 md:pt-5 md:pb-6 pointer-events-auto">
+      <div className="bg-[#050811] border-t border-amber-500/25 px-4 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-12 md:pt-5 md:pb-6 pointer-events-auto">
         <div className="max-w-4xl mx-auto">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-baseline gap-2.5">
               <span
                 data-testid="cutscene-speaker"
@@ -68,9 +70,15 @@ export const CutsceneOverlay: React.FC<CutsceneOverlayProps> = ({
               type="button"
               data-testid="next-cutscene-btn"
               onClick={onNext}
-              className="px-4 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-extrabold text-xs uppercase tracking-wider cursor-pointer transition-colors whitespace-nowrap"
+              className="min-h-[44px] sm:min-h-0 px-4 py-2 sm:py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-extrabold text-xs uppercase tracking-wider cursor-pointer transition-colors whitespace-nowrap shrink-0"
             >
-              {isLastBeat ? '[Space] Continue' : '[Space] Next'}
+              {isTouchDevice
+                ? isLastBeat
+                  ? 'Continue'
+                  : 'Next'
+                : isLastBeat
+                  ? '[Space] Continue'
+                  : '[Space] Next'}
             </button>
           </div>
 

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { Sky } from 'three/addons/objects/Sky.js';
+import { AssetRegistry } from './assetRegistry';
 import { SoundEngine } from './audio';
 import {
   applyMouseLookDelta,
@@ -23,18 +24,22 @@ import {
 } from './locomotionSystem';
 import {
   createBuildingGroup,
+  createCentralParkStage,
   createChakraMonument,
   createCivilianModel,
   createCorePickup,
   createDalLakeOasis,
   createDestructibleProp,
+  createExplorationRelicPickup,
   createEnterableVenueGroup,
+  createFlyoverOverpass,
   createGangaRiverAndGhats,
   createHighwayGantryProp,
   createNpcEnemyModel,
   createPlayerModel,
   createRoadblockProp,
   createSangamBeachStage,
+  createSangamHarbourStage,
   createStoryNpcModel,
   createStreetLampProp,
   createSyndicateGunshipModel,
@@ -42,6 +47,7 @@ import {
   createTajMahalMonument,
   createToranaAndChaiProps,
   createTrafficLightProp,
+  createVayuAirportStage,
   createVehicleModel,
   setPlayerRigWeapon,
   type EnterableVenueInstance,
@@ -54,9 +60,10 @@ import {
   computeEscalatedPoliceResponse,
   createInitialPoliceState,
   determineUnitAiState,
-  hasLineOfSight2D,
+  hasLineOfSight2DGrid,
   onWitnessReportedCrime,
   registerCrimeOffense,
+  shouldSuppressWeaponFireCrime,
   stepProgressivePoliceState,
   type ProgressivePoliceState,
 } from './policeSystem';
@@ -66,6 +73,7 @@ import {
   DEFAULT_GAME_SETTINGS,
   distance3D,
   getMissionByIndex,
+  PROGRESS_STORAGE_KEY,
   SETTINGS_STORAGE_KEY,
   STORY_NPCS,
   VAULT_LOCATION,
@@ -93,6 +101,7 @@ import type {
   HudSnapshot,
   MinimapBlip,
   MissionStateSnapshot,
+  MissionStepDef,
   PromptContext,
   VehicleKind,
   VenueKind,
@@ -111,6 +120,7 @@ import {
   applyGymTraining,
   applyWeaponShopPurchase,
   CITY_BUILDINGS,
+  CORE_BUILDINGS,
   cycleWeapon,
   ENTERABLE_VENUES,
   FOOD_MENU_ITEMS,
@@ -119,15 +129,29 @@ import {
   getWeaponSpec,
   groundHeightAt,
   GYM_EXERCISES,
+  MID_HIGHWAY_RADIUS,
+  OUTER_BUILDINGS,
   OUTER_HIGHWAY_RADIUS,
+  PERIMETER_HIGHWAY_RADIUS,
   PLAYABLE_RADIUS,
   resolveCircleAabbCollision,
+  resolveCircleAabbCollisionGrid,
   resolveCircleBounds,
   shortestAngleDelta,
+  STATIC_COLLIDER_GRID,
   STATIC_COLLIDERS,
   WEAPON_SHOP_ITEMS,
   type PurePlayerStats,
 } from './worldData';
+import {
+  CENTRAL_PARK_ZONE,
+  CITY_FLYOVERS,
+  EXPLORATION_RELICS,
+  HARBOUR_BASIN,
+  SERVICE_STATIONS,
+} from './worldExpansion';
+import { WorldStreamer } from './worldStreamer';
+import { WaterSystem, type WaterWakeImpulse } from './waterSystem';
 
 interface VehicleEntity {
   id: string;
@@ -232,6 +256,9 @@ interface CorePickupEntity {
   collected: boolean;
   respawnTimer: number;
   isSkyCore?: boolean;
+  isRelic?: boolean;
+  relicId?: string;
+  relicName?: string;
 }
 
 interface DestructibleEntity {
@@ -284,10 +311,18 @@ const _scaleVec = new THREE.Vector3();
 const _euler = new THREE.Euler();
 const _skyColor = new THREE.Color();
 const _fogColor = new THREE.Color();
+const _lerpTargetColor = new THREE.Color();
+const _sunDirVec = new THREE.Vector3(0.4, 0.8, 0.3);
+const _skyZenithColor = new THREE.Color(0x28568a);
+const _skyHorizonColor = new THREE.Color(0x7ca3cb);
+const _projBoxScratch: ColliderBox[] = [];
+const _airBoxScratch: ColliderBox[] = [];
 
 const PARTICLE_POOL_SIZE = 180;
 const PROJECTILE_POOL_SIZE = 44;
 const RAIN_COUNT = 260;
+const SUN_SHADOW_FRUSTUM_HALF = 75;
+const SUN_SHADOW_MAP_SIZE = 1024;
 
 export class SuryaEngine {
   private container: HTMLElement;
@@ -344,6 +379,9 @@ export class SuryaEngine {
   private missionStepIndex = 0;
   private missionStepProgress = 0;
   private missionsCompleted = 0;
+  private highestMissionUnlocked = 0;
+  private collectedRelicIds = new Set<string>();
+  private webglContextLost = false;
   private missionFailReason: string | null = null;
   private vaultAlarmDelay = 0;
   private activeCutsceneId: CutsceneId | null = null;
@@ -355,6 +393,7 @@ export class SuryaEngine {
 
   // Progressive Police System
   private policeState: ProgressivePoliceState = createInitialPoliceState();
+  private lastEnemyCombatAt = -999;
   private roadblockProps: { group: THREE.Group; x: number; z: number }[] = [];
 
   // Juice / timing
@@ -413,7 +452,17 @@ export class SuryaEngine {
   private aimRaycaster = new THREE.Raycaster();
   private hitMarkerTimer = 0;
 
-  // World entities
+  // World entities & subsystems
+  private assetRegistry = new AssetRegistry();
+  private waterSystem!: WaterSystem;
+  private worldStreamer!: WorldStreamer;
+  private waterWakes: WaterWakeImpulse[] = [
+    { x: 0, z: 0, intensity: 0, radius: 1.5 },
+    { x: 0, z: 0, intensity: 0, radius: 2.2 },
+    { x: -40, z: 44, intensity: 0.25, radius: 1.4 },
+    { x: -40, z: 44, intensity: 0.25, radius: 1.4 },
+  ];
+  private prevPlayerInWater = false;
   private shadowTex!: THREE.CanvasTexture;
   private waterTex!: THREE.CanvasTexture;
   private chakraRing!: THREE.Group;
@@ -422,6 +471,9 @@ export class SuryaEngine {
   private dalBoats: THREE.Group[] = [];
   private beaconGroup!: THREE.Group;
   private beaconBeam!: THREE.Mesh;
+  private beaconAirArrow!: THREE.Group;
+  private beaconArrowMat!: THREE.MeshBasicMaterial;
+  private beaconTargetIsAirborne = false;
   private venues: VenueRuntimeEntity[] = [];
   private openDoorIds = new Set<string>();
   private vehicles: VehicleEntity[] = [];
@@ -433,6 +485,7 @@ export class SuryaEngine {
   private projectiles: ProjectileEntity[] = [];
   private particles: ParticleSlot[] = [];
   private particleMesh!: THREE.InstancedMesh;
+  private raycastCoreObstacles: THREE.Object3D[] = [];
   private raycastObstacles: THREE.Object3D[] = [];
   private cameraRaycaster = new THREE.Raycaster();
 
@@ -444,6 +497,7 @@ export class SuryaEngine {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
     this.settings = this.loadSettings();
+    this.loadProgress();
 
     this.isSoftwareGl = (() => {
       try {
@@ -487,7 +541,7 @@ export class SuryaEngine {
     const aspect =
       (container.clientWidth || window.innerWidth) /
       Math.max(1, container.clientHeight || window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(62, aspect, 0.25, 580);
+    this.camera = new THREE.PerspectiveCamera(62, aspect, 0.25, 1500);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -544,6 +598,44 @@ export class SuryaEngine {
     return { ...DEFAULT_GAME_SETTINGS };
   }
 
+  private loadProgress(): void {
+    try {
+      const raw = localStorage.getItem(PROGRESS_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as {
+        highestMissionUnlocked?: number;
+        collectedRelicIds?: string[];
+      };
+      if (typeof parsed.highestMissionUnlocked === 'number') {
+        this.highestMissionUnlocked = Math.max(
+          0,
+          Math.min(CAMPAIGN_MISSIONS.length - 1, parsed.highestMissionUnlocked),
+        );
+      }
+      if (Array.isArray(parsed.collectedRelicIds)) {
+        this.collectedRelicIds = new Set(
+          parsed.collectedRelicIds.filter((id) => typeof id === 'string'),
+        );
+      }
+    } catch {
+      // ignore storage failure
+    }
+  }
+
+  private saveProgress(): void {
+    try {
+      localStorage.setItem(
+        PROGRESS_STORAGE_KEY,
+        JSON.stringify({
+          highestMissionUnlocked: this.highestMissionUnlocked,
+          collectedRelicIds: Array.from(this.collectedRelicIds),
+        }),
+      );
+    } catch {
+      // ignore storage failure
+    }
+  }
+
   public updateSettings(partial: Partial<GameSettings>): void {
     const prevTraffic = this.settings.trafficDensity;
     this.settings = { ...this.settings, ...partial };
@@ -567,6 +659,7 @@ export class SuryaEngine {
     if (this.sunLight) {
       this.sunLight.castShadow = !this.isSoftwareGl && this.settings.shadows;
     }
+    this.waterSystem?.setQuality(this.settings.waterQuality ?? 'high', this.isSoftwareGl);
     if (this.settings.timeMode === 'day') this.timeOfDayHours = 13.5;
     else if (this.settings.timeMode === 'dusk') this.timeOfDayHours = 17.8;
     else if (this.settings.timeMode === 'night') this.timeOfDayHours = 22.5;
@@ -581,11 +674,11 @@ export class SuryaEngine {
     this.sunLight = new THREE.DirectionalLight(0xffcf96, 1.55);
     this.sunLight.position.set(45, 72, 32);
     this.sunLight.castShadow = !this.isSoftwareGl && this.settings.shadows;
-    this.sunLight.shadow.mapSize.width = 1024;
-    this.sunLight.shadow.mapSize.height = 1024;
+    this.sunLight.shadow.mapSize.width = SUN_SHADOW_MAP_SIZE;
+    this.sunLight.shadow.mapSize.height = SUN_SHADOW_MAP_SIZE;
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 190;
-    const d = 75;
+    this.sunLight.shadow.camera.far = 210;
+    const d = SUN_SHADOW_FRUSTUM_HALF;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
@@ -593,6 +686,7 @@ export class SuryaEngine {
     this.sunLight.shadow.bias = -0.0005;
     this.sunLight.shadow.normalBias = 0.02;
     this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
 
     this.rimLight = new THREE.DirectionalLight(0x38bdf8, 0.55);
     this.rimLight.position.set(-40, 28, -65);
@@ -601,14 +695,14 @@ export class SuryaEngine {
 
   private buildWorld(): void {
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    this.shadowTex = createContactShadowTexture();
-    this.waterTex = createWaterTexture(maxAniso);
-    const marbleTex = createMarbleTexture(maxAniso);
-    const asphaltTex = createAsphaltTexture(maxAniso);
-    const asphaltRough = createAsphaltRoughnessTexture(maxAniso);
-    const roadTex = createRoadStripTexture(maxAniso);
-    const sidewalkTex = createSidewalkTexture(maxAniso);
-    const stoneBump = createStoneBumpTexture();
+    this.shadowTex = this.assetRegistry.track(createContactShadowTexture());
+    this.waterTex = this.assetRegistry.track(createWaterTexture(maxAniso));
+    const marbleTex = this.assetRegistry.track(createMarbleTexture(maxAniso));
+    const asphaltTex = this.assetRegistry.track(createAsphaltTexture(maxAniso));
+    const asphaltRough = this.assetRegistry.track(createAsphaltRoughnessTexture(maxAniso));
+    const roadTex = this.assetRegistry.track(createRoadStripTexture(maxAniso));
+    const sidewalkTex = this.assetRegistry.track(createSidewalkTexture(maxAniso));
+    const stoneBump = this.assetRegistry.track(createStoneBumpTexture());
 
     this.sky = new Sky();
     this.sky.scale.setScalar(450000);
@@ -619,7 +713,7 @@ export class SuryaEngine {
     skyUniforms.mieDirectionalG.value = 0.84;
     this.scene.add(this.sky);
 
-    const terrainGeo = new THREE.PlaneGeometry(860, 860, 84, 84);
+    const terrainGeo = new THREE.PlaneGeometry(2720, 2720, 112, 112);
     terrainGeo.rotateX(-Math.PI / 2);
     const pos = terrainGeo.attributes.position;
     for (let i = 0; i < pos.count; i++) {
@@ -627,7 +721,15 @@ export class SuryaEngine {
       const vz = pos.getZ(i);
       let vy = groundHeightAt(vx, vz);
       if (Math.abs(vx) < 30 && vz < -70 && vz > -196) vy = 0;
-      if (vx > 70 && vx < 107 && Math.abs(vz) < 194) vy = -1.8;
+      if (vx > 70 && vx < 107 && Math.abs(vz) < 920) vy = -1.8;
+      if (
+        vx > HARBOUR_BASIN.minX &&
+        vx < HARBOUR_BASIN.maxX &&
+        vz > HARBOUR_BASIN.minZ &&
+        vz < HARBOUR_BASIN.maxZ
+      ) {
+        vy = -2.2;
+      }
       pos.setY(i, vy);
     }
     terrainGeo.computeVertexNormals();
@@ -643,9 +745,7 @@ export class SuryaEngine {
     terrain.receiveShadow = true;
     this.scene.add(terrain);
 
-    // West & Central Asphalt City Basin (-186..71 on X so Cyber-Ganga water channel stays clear)
-    const cityFloorGeo = new THREE.PlaneGeometry(256, 376);
-    cityFloorGeo.rotateX(-Math.PI / 2);
+    // Non-overlapping 2 km x 2 km Asphalt City Deck leaving Cyber-Ganga & Sangam Harbour basins depressed
     const cityFloorMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: asphaltTex,
@@ -655,10 +755,22 @@ export class SuryaEngine {
       envMapIntensity: 0.35,
     });
     this.wetRoadMats.push(cityFloorMat);
-    const cityFloor = new THREE.Mesh(cityFloorGeo, cityFloorMat);
-    cityFloor.position.set(-57, 0.015, 0);
-    cityFloor.receiveShadow = true;
-    this.scene.add(cityFloor);
+
+    const deckSegments: [number, number, number, number][] = [
+      [-460, 0, 1060, 1980],     // West city (-990..70, -990..990)
+      [549, -335, 882, 1310],    // East North/Central (108..990, -990..320)
+      [184, 655, 152, 670],      // East Harbour-West strip (108..260, 320..990)
+      [625, 865, 730, 250],      // East Harbour-South (260..990, 740..990)
+      [895, 530, 190, 420],      // East Harbour-East strip (800..990, 320..740)
+    ];
+    for (const [dx, dz, dw, dd] of deckSegments) {
+      const geo = new THREE.PlaneGeometry(dw, dd);
+      geo.rotateX(-Math.PI / 2);
+      const deckMesh = new THREE.Mesh(geo, cityFloorMat);
+      deckMesh.position.set(dx, 0.015, dz);
+      deckMesh.receiveShadow = true;
+      this.scene.add(deckMesh);
+    }
 
     const sidewalkMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -680,8 +792,8 @@ export class SuryaEngine {
       this.scene.add(pad);
     }
 
-    const nsRoadTex = roadTex.clone();
-    nsRoadTex.repeat.set(1, 14);
+    const nsRoadTex = this.assetRegistry.track(roadTex.clone());
+    nsRoadTex.repeat.set(1, 36);
     nsRoadTex.needsUpdate = true;
     const nsRoadMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -693,34 +805,58 @@ export class SuryaEngine {
     });
     this.wetRoadMats.push(nsRoadMat);
 
-    // North-South Main Arterial Boulevard (-134..+180)
-    const nsRoad = new THREE.Mesh(new THREE.PlaneGeometry(13.5, 314), nsRoadMat);
-    nsRoad.rotation.x = -Math.PI / 2;
-    nsRoad.position.set(0, 0.04, 23);
-    nsRoad.receiveShadow = true;
-    this.scene.add(nsRoad);
+    // North-South Main Arterial Boulevard (-134..+940 & North Taj-Bypass -940..-215)
+    const nsRoadMain = new THREE.Mesh(new THREE.PlaneGeometry(14, 1074), nsRoadMat);
+    nsRoadMain.rotation.x = -Math.PI / 2;
+    nsRoadMain.position.set(0, 0.04, 403);
+    nsRoadMain.receiveShadow = true;
+    this.scene.add(nsRoadMain);
 
-    // East-West Arterial Boulevard West (-180..68) + East Beach Boulevard (112..164)
-    const ewRoadWest = new THREE.Mesh(new THREE.PlaneGeometry(13.5, 248), nsRoadMat);
+    const nsRoadNorth = new THREE.Mesh(new THREE.PlaneGeometry(14, 725), nsRoadMat);
+    nsRoadNorth.rotation.x = -Math.PI / 2;
+    nsRoadNorth.position.set(0, 0.04, -577.5);
+    nsRoadNorth.receiveShadow = true;
+    this.scene.add(nsRoadNorth);
+
+    // East-West Main Arterial Boulevard West (-940..68) + East (112..940)
+    const ewRoadWest = new THREE.Mesh(new THREE.PlaneGeometry(14, 1008), nsRoadMat);
     ewRoadWest.rotation.x = -Math.PI / 2;
     ewRoadWest.rotation.z = Math.PI / 2;
-    ewRoadWest.position.set(-56, 0.045, 0);
+    ewRoadWest.position.set(-436, 0.045, 0);
     ewRoadWest.receiveShadow = true;
     this.scene.add(ewRoadWest);
 
-    const ewRoadBeach = new THREE.Mesh(new THREE.PlaneGeometry(12.5, 22), nsRoadMat);
-    ewRoadBeach.rotation.x = -Math.PI / 2;
-    ewRoadBeach.rotation.z = Math.PI / 2;
-    ewRoadBeach.position.set(120, 0.048, 0);
-    ewRoadBeach.receiveShadow = true;
-    this.scene.add(ewRoadBeach);
+    const ewRoadEast = new THREE.Mesh(new THREE.PlaneGeometry(14, 828), nsRoadMat);
+    ewRoadEast.rotation.x = -Math.PI / 2;
+    ewRoadEast.rotation.z = Math.PI / 2;
+    ewRoadEast.position.set(526, 0.045, 0);
+    ewRoadEast.receiveShadow = true;
+    this.scene.add(ewRoadEast);
 
-    // East Shore Asphalt Promenade connecting Cyber-Ganga Bridges to Boardwalk (x = 109..131)
-    const eastShorePad = new THREE.Mesh(new THREE.PlaneGeometry(24, 250), cityFloorMat);
-    eastShorePad.rotation.x = -Math.PI / 2;
-    eastShorePad.position.set(120, 0.015, 0);
-    eastShorePad.receiveShadow = true;
-    this.scene.add(eastShorePad);
+    // Secondary Interconnected District Avenues (x = +-240, +-520 and z = +-240, +-520)
+    for (const lane of [-520, -240, 240, 520]) {
+      const nsSec = new THREE.Mesh(new THREE.PlaneGeometry(12, 1760), nsRoadMat);
+      nsSec.rotation.x = -Math.PI / 2;
+      nsSec.position.set(lane, 0.036, 0);
+      nsSec.receiveShadow = true;
+      this.scene.add(nsSec);
+
+      const ewSecW = new THREE.Mesh(new THREE.PlaneGeometry(12, 990), nsRoadMat);
+      ewSecW.rotation.x = -Math.PI / 2;
+      ewSecW.rotation.z = Math.PI / 2;
+      ewSecW.position.set(-427, 0.038, lane);
+      ewSecW.receiveShadow = true;
+      this.scene.add(ewSecW);
+
+      if (lane !== 520) {
+        const ewSecE = new THREE.Mesh(new THREE.PlaneGeometry(12, 810), nsRoadMat);
+        ewSecE.rotation.x = -Math.PI / 2;
+        ewSecE.rotation.z = Math.PI / 2;
+        ewSecE.position.set(517, 0.038, lane);
+        ewSecE.receiveShadow = true;
+        this.scene.add(ewSecE);
+      }
+    }
 
     const stripeMat = new THREE.MeshBasicMaterial({ color: 0x8b95a5 });
     const stripeGeo = new THREE.PlaneGeometry(0.9, 2.4);
@@ -762,29 +898,41 @@ export class SuryaEngine {
     innerRing.receiveShadow = true;
     this.scene.add(innerRing);
 
-    // Outer 4-Lane Surya Ring Expressway (r = 122) + glowing lane center line + highway gantries
-    const expressRing = new THREE.Mesh(
-      new THREE.RingGeometry(OUTER_HIGHWAY_RADIUS - 7, OUTER_HIGHWAY_RADIUS + 7, 72),
-      ringMat,
-    );
-    expressRing.rotation.x = -Math.PI / 2;
-    expressRing.position.y = 0.045;
-    expressRing.receiveShadow = true;
-    this.scene.add(expressRing);
+    // Concentric Ring Highways: 122m Inner Surya, 420m Mid Orbital, 780m Grand Trunk Perimeter
+    const ringConfigs: [number, number, number][] = [
+      [OUTER_HIGHWAY_RADIUS, 7, 0xf59e0b],
+      [MID_HIGHWAY_RADIUS, 9, 0x22d3ee],
+      [PERIMETER_HIGHWAY_RADIUS, 10, 0xf59e0b],
+    ];
+    for (const [rad, halfW, lineHex] of ringConfigs) {
+      const segs = rad > 300 ? 128 : 72;
+      const roadRing = new THREE.Mesh(
+        new THREE.RingGeometry(rad - halfW, rad + halfW, segs),
+        ringMat,
+      );
+      roadRing.rotation.x = -Math.PI / 2;
+      roadRing.position.y = 0.045;
+      roadRing.receiveShadow = true;
+      this.scene.add(roadRing);
 
-    const expressLaneLine = new THREE.Mesh(
-      new THREE.RingGeometry(OUTER_HIGHWAY_RADIUS - 0.25, OUTER_HIGHWAY_RADIUS + 0.25, 72),
-      new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide }),
-    );
-    expressLaneLine.rotation.x = -Math.PI / 2;
-    expressLaneLine.position.y = 0.065;
-    this.scene.add(expressLaneLine);
+      const lineRing = new THREE.Mesh(
+        new THREE.RingGeometry(rad - 0.28, rad + 0.28, segs),
+        new THREE.MeshBasicMaterial({ color: lineHex, side: THREE.DoubleSide }),
+      );
+      lineRing.rotation.x = -Math.PI / 2;
+      lineRing.position.y = 0.065;
+      this.scene.add(lineRing);
+    }
 
     const gantries: [number, number, number, string, number][] = [
       [0, -OUTER_HIGHWAY_RADIUS, 0, 'TAJ SANCTUARY', 0xf59e0b],
       [0, OUTER_HIGHWAY_RADIUS, 0, 'SURYA DOCKS', 0x22d3ee],
       [-OUTER_HIGHWAY_RADIUS, 0, Math.PI / 2, 'INDIRA SUBURBS', 0x10b981],
       [OUTER_HIGHWAY_RADIUS, 0, Math.PI / 2, 'SANGAM BEACH', 0x38bdf8],
+      [0, -MID_HIGHWAY_RADIUS - 30, 0, 'MAYA ENTERTAINMENT', 0xec4899],
+      [340, -240, Math.PI / 2, 'VAYU AIRPORT', 0x38bdf8],
+      [-340, -240, Math.PI / 2, 'CENTRAL PARK', 0x10b981],
+      [240, 405, Math.PI / 2, 'SANGAM HARBOUR', 0xf59e0b],
     ];
     for (const [gx, gz, rot, label, accent] of gantries) {
       const gantry = createHighwayGantryProp(label, maxAniso, accent);
@@ -793,25 +941,39 @@ export class SuryaEngine {
       this.scene.add(gantry);
     }
 
+    // Elevated City Flyovers
+    for (const flyover of CITY_FLYOVERS) {
+      this.scene.add(createFlyoverOverpass(flyover));
+    }
+
     const chakra = createChakraMonument();
     this.chakraRing = chakra.ring;
     this.scene.add(chakra.group);
 
-    const taj = createTajMahalMonument(marbleTex, this.waterTex);
+    const taj = createTajMahalMonument(marbleTex, this.waterTex, false);
     taj.group.position.set(0, 0, -176);
     this.tajHalo = taj.halo;
     this.scene.add(taj.group);
 
-    const ganga = createGangaRiverAndGhats(this.waterTex);
+    const ganga = createGangaRiverAndGhats(this.waterTex, false);
     this.gangaDiyas = ganga.floatingDiyas;
     this.scene.add(ganga.group);
 
     this.scene.add(createSangamBeachStage());
+    this.scene.add(createVayuAirportStage());
+    this.scene.add(createSangamHarbourStage());
+    this.scene.add(createCentralParkStage());
 
-    const dal = createDalLakeOasis(this.waterTex);
+    const dal = createDalLakeOasis(this.waterTex, false);
     dal.group.position.set(-40, 0.08, 44);
     this.dalBoats = dal.boats;
     this.scene.add(dal.group);
+
+    this.waterSystem = new WaterSystem(
+      this.scene,
+      this.settings.waterQuality ?? 'high',
+      this.isSoftwareGl,
+    );
 
     this.scene.add(createToranaAndChaiProps());
 
@@ -845,16 +1007,21 @@ export class SuryaEngine {
     archGroup.add(lotusCrest);
     this.scene.add(archGroup);
 
-    const facadeSaffron = createFacadeTexture('#1a1f2e', '#f59e0b', maxAniso);
-    const facadeCyan = createFacadeTexture('#141c2b', '#22d3ee', maxAniso);
+    const facadeSaffron = this.assetRegistry.track(
+      createFacadeTexture('#1a1f2e', '#f59e0b', maxAniso),
+    );
+    const facadeCyan = this.assetRegistry.track(
+      createFacadeTexture('#141c2b', '#22d3ee', maxAniso),
+    );
 
-    for (let i = 0; i < CITY_BUILDINGS.length; i++) {
-      const b = CITY_BUILDINGS[i];
+    // Core inner buildings always stay active
+    for (let i = 0; i < CORE_BUILDINGS.length; i++) {
+      const b = CORE_BUILDINGS[i];
       const tex = i % 2 === 0 ? facadeSaffron : facadeCyan;
       const bGroup = createBuildingGroup(b, maxAniso, tex);
       this.scene.add(bGroup);
       if (bGroup.children[0]) {
-        this.raycastObstacles.push(bGroup.children[0]);
+        this.raycastCoreObstacles.push(bGroup.children[0]);
       }
     }
 
@@ -863,7 +1030,7 @@ export class SuryaEngine {
       const tex = i % 2 === 0 ? facadeSaffron : facadeCyan;
       const instance = createEnterableVenueGroup(v, maxAniso, tex, this.shadowTex);
       this.scene.add(instance.group);
-      this.raycastObstacles.push(...instance.wallMeshes);
+      this.raycastCoreObstacles.push(...instance.wallMeshes);
       this.venues.push({
         instance,
         openRatio: 0,
@@ -871,7 +1038,18 @@ export class SuryaEngine {
       });
     }
 
-    // Living Streetlamps & Cycling Traffic Lights (Inner avenues + Downtown + Suburbs + Beach)
+    // Stream outer 2 km x 2 km district buildings by 160m spatial chunks + 1-draw-call skyline LOD
+    this.worldStreamer = new WorldStreamer(
+      this.scene,
+      OUTER_BUILDINGS,
+      maxAniso,
+      facadeSaffron,
+      facadeCyan,
+    );
+    this.worldStreamer.update(0, 14, 64);
+    this.syncRaycastObstacles();
+
+    // Living Streetlamps & Cycling Traffic Lights (Inner avenues + Outer Boulevards)
     const lampSpots: [number, number, number][] = [
       [-8.2, -18, 0],
       [8.2, -18, Math.PI],
@@ -885,6 +1063,14 @@ export class SuryaEngine {
       [8.2, 92, Math.PI],
       [-136, -8.2, -Math.PI / 2],
       [126, -8.2, -Math.PI / 2],
+      [-8.2, -260, 0],
+      [8.2, -260, Math.PI],
+      [-8.2, -520, 0],
+      [8.2, 260, Math.PI],
+      [-260, -8.2, -Math.PI / 2],
+      [260, 8.2, Math.PI / 2],
+      [-520, -8.2, -Math.PI / 2],
+      [520, 8.2, Math.PI / 2],
     ];
     for (const [lx, lz, rot] of lampSpots) {
       const lamp = createStreetLampProp();
@@ -937,10 +1123,12 @@ export class SuryaEngine {
       color: 0xbae6fd,
       transparent: true,
       opacity: 0.42,
+      depthWrite: false,
     });
     this.rainMesh = new THREE.InstancedMesh(rainGeo, rainMat, RAIN_COUNT);
     this.rainMesh.frustumCulled = false;
     this.rainMesh.visible = false;
+    this.rainMesh.renderOrder = 4;
     for (let i = 0; i < RAIN_COUNT; i++) {
       this.rainPositions[i * 3] = (Math.random() - 0.5) * 65;
       this.rainPositions[i * 3 + 1] = Math.random() * 28;
@@ -978,8 +1166,44 @@ export class SuryaEngine {
     );
     this.beaconBeam.position.y = 18;
     this.beaconGroup.add(this.beaconBeam);
+
+    // Floating 3D directional arrow above target (highlights airborne & rooftop targets)
+    this.beaconAirArrow = new THREE.Group();
+    this.beaconArrowMat = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.95,
+    });
+    const arrowCone = new THREE.Mesh(
+      new THREE.ConeGeometry(0.75, 1.45, 6),
+      this.beaconArrowMat,
+    );
+    arrowCone.rotation.x = Math.PI; // points down toward the target
+    arrowCone.position.y = 0;
+    const arrowStem = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.24, 0.24, 1.15, 6),
+      this.beaconArrowMat,
+    );
+    arrowStem.position.y = 1.1;
+    this.beaconAirArrow.add(arrowCone, arrowStem);
+    this.beaconAirArrow.position.y = 3.2;
+    this.beaconGroup.add(this.beaconAirArrow);
+
     this.beaconGroup.visible = false;
     this.scene.add(this.beaconGroup);
+  }
+
+  private syncRaycastObstacles(): void {
+    this.raycastObstacles.length = 0;
+    for (let i = 0; i < this.raycastCoreObstacles.length; i++) {
+      this.raycastObstacles.push(this.raycastCoreObstacles[i]);
+    }
+    const streamed = this.worldStreamer?.getActiveObstacleMeshes();
+    if (streamed) {
+      for (let i = 0; i < streamed.length; i++) {
+        this.raycastObstacles.push(streamed[i]);
+      }
+    }
   }
 
   private buildInstancedFoliageAndLights(): void {
@@ -991,6 +1215,13 @@ export class SuryaEngine {
       [-12, -88], [12, -88], [-12, -106], [12, -106],
       [-134, -22], [-134, -44], [-134, 22], [-134, 44],
       [-158, -36], [-158, 36], [-104, -106],
+      // Surya Central Park Botanical Trees
+      [-500, -500], [-470, -490], [-380, -495], [-340, -480],
+      [-510, -410], [-495, -350], [-360, -330], [-340, -445],
+      [-480, -320], [-390, -315], [-545, -455], [-540, -360],
+      // Outer Suburb & North Boulevard Foliage
+      [-16, -260], [16, -260], [-16, -380], [16, -380],
+      [-260, -16], [-380, -16], [-560, -16], [-640, -16],
     ];
     for (let i = 0; i < 24; i++) {
       const ang = (i / 24) * Math.PI * 2;
@@ -1144,18 +1375,17 @@ export class SuryaEngine {
     if (containers.instanceColor) containers.instanceColor.needsUpdate = true;
     this.scene.add(containers);
 
-    // Outer Mountain Foothill Boulders beyond PLAYABLE_RADIUS (r > 196)
+    // Outer Mountain Foothill Boulders beyond PLAYABLE_RADIUS (r > 1005)
     const rockCoords: [number, number][] = [];
-    for (let i = 0; i < 42; i++) {
-      const ang = (i / 42) * Math.PI * 2;
-      const rad = 202 + (i % 4) * 10;
+    for (let i = 0; i < 56; i++) {
+      const ang = (i / 56) * Math.PI * 2;
+      const rad = PLAYABLE_RADIUS + 18 + (i % 5) * 26;
       const rx = Math.cos(ang) * rad;
       const rz = Math.sin(ang) * rad;
-      if (rx > 72 && Math.abs(rz) < 165) continue;
-      if (Math.abs(rx) < 34 && rz < -150) continue;
+      if (rx > 68 && rx < 114) continue;
       rockCoords.push([rx, rz]);
     }
-    const rockGeo = new THREE.DodecahedronGeometry(4.4, 0);
+    const rockGeo = new THREE.DodecahedronGeometry(6.8, 0);
     const rockMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.9,
@@ -1167,7 +1397,7 @@ export class SuryaEngine {
       const ry = groundHeightAt(rx, rz);
       dummy.position.set(rx, ry - 0.8, rz);
       dummy.rotation.set(i * 0.4, i * 1.1, 0);
-      dummy.scale.set(1.3 + (i % 3) * 0.45, 0.9 + (i % 4) * 0.35, 1.2);
+      dummy.scale.set(1.5 + (i % 3) * 0.55, 1.1 + (i % 4) * 0.45, 1.4);
       dummy.updateMatrix();
       rocks.setMatrixAt(i, dummy.matrix);
       tint.setHSL(0.72, 0.14, 0.14 + (i % 3) * 0.03);
@@ -1303,6 +1533,7 @@ export class SuryaEngine {
     this.rollTimer = 0;
     this.rollCooldown = 0;
     this.inWater = false;
+    this.prevPlayerInWater = false;
     this.waterSplashTimer = 0;
     this.weaponRecoil = 0;
     this.aimPoseTimer = 0;
@@ -1356,29 +1587,37 @@ export class SuryaEngine {
 
     // Progressive Police reset
     this.policeState = createInitialPoliceState();
+    this.lastEnemyCombatAt = -999;
 
-    // Hero parked vehicles in Chakra Plaza + outer Civic/District hubs (EVERY vehicle supports Ground + Flight [G]!)
+    // Hero parked vehicles in Chakra Plaza + outer Civic/Airport/Harbour/Park hubs
     this.spawnVehicle('v1', 'Surya Auto-Hover', 'rickshaw', 4.4, 8.2, Math.PI * 0.88);
     this.spawnVehicle('v2', 'Garuda GT-2099', 'interceptor', -4.8, 8.2, Math.PI * 1.12);
     this.spawnVehicle('v3', 'Indra Taxi Cruiser', 'sedan', -13.5, -4, Math.PI * 0.5);
     this.spawnVehicle('v4', 'Surya Police Interceptor', 'police_car', 14.5, -4, -Math.PI * 0.5);
-    // Outer district parked vehicles
     this.spawnVehicle('v5', 'Precinct Patrol-09', 'police_car', 34, -84, Math.PI);
     this.spawnVehicle('v6', 'Prana Rescue Cruiser', 'sedan', 30, 86, 0);
     this.spawnVehicle('v7', 'Sangam Beach Interceptor', 'interceptor', 124, 14, -Math.PI * 0.5);
     this.spawnVehicle('v8', 'Suburban Auto-Hover', 'rickshaw', -134, -36, 0);
+    // Expanded 2 km outer sector vehicles
+    this.spawnVehicle('v9', 'Vayu Runway Interceptor', 'interceptor', 340, -340, Math.PI * 0.5);
+    this.spawnVehicle('v10', 'Harbour Dock Cruiser', 'sedan', 282, 405, Math.PI * 0.5);
+    this.spawnVehicle('v11', 'Central Park Tourer', 'rickshaw', -430, -310, 0);
+    this.spawnVehicle('v12', 'Maya Club GT', 'interceptor', 26, -540, Math.PI);
+    this.spawnVehicle('v13', 'West Precinct Cruiser', 'police_car', -588, -72, Math.PI * 0.5);
 
     this.syncTrafficDensity();
 
-    // Living City Pedestrians across Inner City, Downtown, Suburbs, Industrial & Waterfront Beach
+    // Living City Pedestrians across Inner City, Downtown, Suburbs, Airport, Park & Harbour
     const pedSpots: [number, number][] = [
       [-12, 14], [12, 14], [-15, -15], [15, -15],
       [-22, -16], [22, -16], [-22, 16], [22, 16],
       [-35, -14], [35, -14], [-35, 14], [35, 14],
       [63, -15], [63, 15],
-      // Outer District Pedestrians
       [-14, -88], [14, -88], [-134, -18], [-134, 18],
       [-38, 112], [38, 102], [116, -24], [116, 28],
+      // Outer District Pedestrians
+      [-50, -540], [32, -540], [-420, -356], [-442, -356],
+      [390, -296], [295, 398], [-322, 18],
     ];
     pedSpots.forEach(([cx, cz], idx) => {
       const rig = createCivilianModel(idx, this.shadowTex);
@@ -1460,7 +1699,7 @@ export class SuryaEngine {
     });
     this.rebuildDynamicColliders();
 
-    // Ground Data Core Pickups across Inner Plaza & Outer Landmarks
+    // Ground Data Core Pickups & Exploration Rewards across Inner Plaza + Outer 2km Districts
     const coreLocations: [number, number][] = [
       [0, -14],
       [-22, -12],
@@ -1472,6 +1711,12 @@ export class SuryaEngine {
       [116, 0],
       [-136, 0],
       [-48, 112],
+      // Exploration Cores in Outer Landmarks
+      [560, -395], // Vayu Runway Center
+      [550, 405],  // Sangam Harbour Pier North
+      [-430, -468], // Central Park Botanical Pavilion
+      [46, -540],  // Maya Nightclub Plaza
+      [-600, 460], // Kala Pani Outer Watch
     ];
     coreLocations.forEach(([cx, cz], idx) => {
       const mesh = createCorePickup();
@@ -1488,10 +1733,33 @@ export class SuryaEngine {
       });
     });
 
-    // Initial patrolling syndicate thugs in outer sectors
+    // 10 Surya Exploration Relics across major 2km x 2km landmarks
+    EXPLORATION_RELICS.forEach((relic) => {
+      const alreadyFound = this.collectedRelicIds.has(relic.id);
+      const mesh = createExplorationRelicPickup();
+      mesh.position.set(relic.x, 0, relic.z);
+      mesh.visible = !alreadyFound;
+      this.scene.add(mesh);
+      this.pickups.push({
+        id: relic.id,
+        mesh,
+        x: relic.x,
+        y: 0,
+        z: relic.z,
+        collected: alreadyFound,
+        respawnTimer: 999999,
+        isRelic: true,
+        relicId: relic.id,
+        relicName: relic.name,
+      });
+    });
+
+    // Initial patrolling syndicate thugs in inner + outer sectors
     this.spawnEnemy('swarmer', -34, -38);
     this.spawnEnemy('sniper', 36, -38);
     this.spawnEnemy('enforcer', 36, 36);
+    this.spawnEnemy('enforcer', 410, 412);
+    this.spawnEnemy('sniper', -588, 366);
 
     this.updateBeaconVisual();
   }
@@ -1499,10 +1767,10 @@ export class SuryaEngine {
   private syncTrafficDensity(): void {
     const desired =
       this.settings.trafficDensity === 'low'
-        ? 2
+        ? 4
         : this.settings.trafficDensity === 'high'
-          ? 8
-          : 4;
+          ? 16
+          : 10;
     const current = this.vehicles.filter((v) => v.trafficRadius !== undefined && !v.occupiedByPlayer);
     for (let i = current.length - 1; i >= desired; i--) {
       const idx = this.vehicles.indexOf(current[i]);
@@ -1514,12 +1782,20 @@ export class SuryaEngine {
     const defs: [string, string, VehicleKind, number, number, number][] = [
       ['t1', 'Auto-Vayu Transit', 'rickshaw', 0, 1, 61],
       ['t5', 'Expressway GT', 'interceptor', 0.4, 1, OUTER_HIGHWAY_RADIUS],
+      ['t9', 'Orbital Metro Cruiser', 'sedan', 0.25, 1, MID_HIGHWAY_RADIUS],
       ['t2', 'Indra Sky-Cruiser', 'sedan', Math.PI, 1, 61],
+      ['t10', 'Grand Trunk Interceptor', 'interceptor', 1.1, -1, PERIMETER_HIGHWAY_RADIUS],
       ['t6', 'Ganga Express Sedan', 'sedan', Math.PI * 1.25, -1, OUTER_HIGHWAY_RADIUS],
+      ['t11', 'Airport Express GT', 'interceptor', -0.7, -1, MID_HIGHWAY_RADIUS],
       ['t3', 'Garuda Courier', 'interceptor', Math.PI * 0.5, -1, 61],
+      ['t12', 'Perimeter Freight Auto', 'rickshaw', 2.4, 1, PERIMETER_HIGHWAY_RADIUS],
       ['t7', 'Suburb Metro Auto', 'rickshaw', Math.PI * 0.75, 1, OUTER_HIGHWAY_RADIUS],
+      ['t13', 'Parkside Cruiser', 'sedan', 3.7, 1, MID_HIGHWAY_RADIUS],
       ['t4', 'Surya Metro Auto', 'rickshaw', Math.PI * 1.5, -1, 61],
+      ['t14', 'Harbour Bypass GT', 'interceptor', 4.3, -1, PERIMETER_HIGHWAY_RADIUS],
       ['t8', 'Patrol Expressway', 'interceptor', Math.PI * 1.75, -1, OUTER_HIGHWAY_RADIUS],
+      ['t15', 'Maya Nightlife Taxi', 'sedan', 5.0, -1, MID_HIGHWAY_RADIUS],
+      ['t16', 'Outer Ring Courier', 'sedan', 5.7, 1, PERIMETER_HIGHWAY_RADIUS],
     ];
     for (let i = current.length; i < desired; i++) {
       const [id, name, kind, ang, dir, rad] = defs[i % defs.length];
@@ -1668,6 +1944,70 @@ export class SuryaEngine {
     }
   }
 
+  public startMissionByIndex(idx: number, opts?: { skipCutscene?: boolean }): void {
+    const safeIdx = Math.max(0, Math.min(CAMPAIGN_MISSIONS.length - 1, idx));
+    const stagingSpots: Record<number, [number, number, number]> = {
+      3: [265, 405, -Math.PI * 0.5], // Harbour staging
+      4: [-520, 340, 0.7], // Kala Pani staging
+      5: [18, -510, 0], // Maya Club staging
+      6: [310, -350, -Math.PI * 0.5], // Vayu Airport staging
+    };
+
+    if (this.phase === 'title' || this.phase === 'gameover') {
+      this.resetWorldEntities();
+    }
+    this.input.clearHeldInputs();
+    this.audio.startAmbientTanpura();
+    this.audio.updateRainAmbience(this.settings.weather === 'rain');
+
+    this.missionIndex = safeIdx;
+    this.missionStepIndex = 0;
+    this.missionStepProgress = 0;
+    this.missionFailReason = null;
+
+    const stage = stagingSpots[safeIdx];
+    if (stage) {
+      if (this.activeVehicle) this.toggleVehicleBoarding();
+      this.px = stage[0];
+      this.pz = stage[1];
+      this.py = groundHeightAt(this.px, this.pz);
+      this.pHeading = stage[2];
+      this.camYaw = stage[2] + Math.PI;
+      this.playerRig.root.position.set(this.px, this.py, this.pz);
+      this.playerRig.root.rotation.y = this.pHeading;
+      if (this.credits < 800) this.credits = 800;
+    }
+
+    const m = getMissionByIndex(safeIdx);
+    this.onMissionStepActivated();
+    this.updateBeaconVisual();
+
+    if (!opts?.skipCutscene && m.introCutscene) {
+      this.startCutscene(m.introCutscene);
+    } else {
+      this.activeCutsceneId = null;
+      this.setPhase('playing');
+      this.showToast(`${m.code} · ${m.title}`);
+      this.emitHud();
+    }
+  }
+
+  public startFreeRoam(): void {
+    this.resetWorldEntities();
+    this.input.clearHeldInputs();
+    this.audio.startAmbientTanpura();
+    this.audio.updateRainAmbience(this.settings.weather === 'rain');
+    this.missionIndex = CAMPAIGN_MISSIONS.length - 1;
+    this.missionStepIndex = 0;
+    this.missionStepProgress = 0;
+    this.credits = Math.max(this.credits, 1200);
+    this.activeCutsceneId = null;
+    this.updateBeaconVisual();
+    this.setPhase('playing');
+    this.showToast('Free Roam · Explore Airport, Harbour, Park & 2 km City!');
+    this.emitHud();
+  }
+
   public restartGame(): void {
     this.input.clearHeldInputs();
     this.resetWorldEntities();
@@ -1809,6 +2149,16 @@ export class SuryaEngine {
       this.showToast('Board ANY Vehicle [F] & Press [G] to Fly!');
     } else if (finishedId === 'm3_briefing') {
       this.showToast('Advance to ISRO Orbital Plaza (NE)');
+    } else if (finishedId === 'm4_briefing') {
+      this.showToast('MISSION 04 · Head SE to Sangam Deep Harbour Pier A');
+    } else if (finishedId === 'm4_complete') {
+      this.showToast('MISSION 05 · Breach Kala Pani Max Correctional (SW)');
+    } else if (finishedId === 'm5_briefing') {
+      this.showToast('Infiltrate Kala Pani Max & Neutralize Wardens');
+    } else if (finishedId === 'm6_briefing') {
+      this.showToast('MISSION 06 · Strike Maya Club 2099 (North)');
+    } else if (finishedId === 'm7_briefing') {
+      this.showToast('FINALE · Storm Vayu International Runway 09/27!');
     } else if (finishedId === 'campaign_finale') {
       this.showToast('Campaign Complete! Free Roam Unlocked');
     }
@@ -1881,6 +2231,64 @@ export class SuryaEngine {
     this.emitHud();
   }
 
+  public triggerHoverToggleAction(): void {
+    if (this.phase !== 'playing' || !this.activeVehicle) return;
+    this.activeVehicle.phys.hoverLock = !this.activeVehicle.phys.hoverLock;
+    this.showToast(
+      this.activeVehicle.phys.hoverLock ? 'Hover Assist Locked' : 'Hover Assist Off (Free Sink)',
+    );
+    this.emitHud();
+  }
+
+  public setTouchAimMode(active: boolean): void {
+    this.input?.setTouchAimMode(active);
+  }
+
+  public setVirtualMove(x: number, y: number, sprint: boolean): void {
+    this.input?.setVirtualMove(x, y, sprint);
+  }
+
+  public setVirtualFire(active: boolean): void {
+    this.input?.setVirtualFire(active);
+  }
+
+  public addTouchLookDelta(dx: number, dy: number): void {
+    if (this.phase !== 'playing' || this.activeVenue || this.externalModalOpen) return;
+    this.input?.addLookDelta(dx, dy);
+  }
+
+  public triggerVirtualJump(): void {
+    if (this.phase !== 'playing' || this.activeVenue || this.externalModalOpen) return;
+    if (!this.activeVehicle) {
+      this.jumpBufferTimer = 0.12;
+      this.crouching = false;
+    }
+  }
+
+  public triggerVirtualRoll(): void {
+    if (this.phase !== 'playing' || this.activeVenue || this.externalModalOpen) return;
+    if (!this.activeVehicle) {
+      this.input.justPressed.add('AltLeft');
+    }
+  }
+
+  public triggerVirtualCrouch(): void {
+    if (this.phase !== 'playing' || this.activeVenue || this.externalModalOpen) return;
+    if (!this.activeVehicle) {
+      this.crouching = !this.crouching;
+      this.emitHud();
+    }
+  }
+
+  public setVirtualVehicleControls(opts: {
+    ascend?: boolean;
+    descend?: boolean;
+    boost?: boolean;
+    handbrake?: boolean;
+  }): void {
+    this.input?.setVirtualVehicleControls(opts);
+  }
+
   public triggerInteractAction(): void {
     if (this.phase !== 'playing') return;
     if (this.activeVenue) {
@@ -1930,6 +2338,48 @@ export class SuryaEngine {
         );
         this.emitHud();
       }
+      return;
+    }
+
+    if (prompt.kind === 'service_station') {
+      let targetVehicle = this.activeVehicle;
+      if (!targetVehicle) {
+        let bestDist = 14;
+        for (const v of this.vehicles) {
+          if (v.phys.wrecked) continue;
+          const d = Math.hypot(v.phys.x - this.px, v.phys.z - this.pz);
+          if (d < bestDist) {
+            bestDist = d;
+            targetVehicle = v;
+          }
+        }
+      }
+      if (!targetVehicle) {
+        this.showToast('Park or drive a vehicle into the service bay first!');
+        return;
+      }
+      const isGarage = prompt.serviceKind === 'garage';
+      const cost = isGarage ? 150 : 75;
+      if (this.credits < cost) {
+        this.showToast(`Need ₹${cost} for vehicle service`);
+        return;
+      }
+      this.credits -= cost;
+      const spec = VEHICLE_SPECS[targetVehicle.kind];
+      targetVehicle.phys.hull = spec.maxHull;
+      targetVehicle.phys.boostCharge = 100;
+      targetVehicle.phys.wrecked = false;
+      if (isGarage) {
+        this.shield = Math.min(this.maxShield, this.shield + 35);
+      }
+      this.audio.playPurchase();
+      this.spawnBurst(targetVehicle.phys.x, targetVehicle.phys.y + 1.1, targetVehicle.phys.z, 14, isGarage ? 0x22d3ee : 0xf59e0b, 5);
+      this.showToast(
+        isGarage
+          ? `${targetVehicle.name} Tuned & Repaired (+Shield)`
+          : `${targetVehicle.name} Refueled & Repaired`,
+      );
+      this.emitHud();
       return;
     }
 
@@ -2071,6 +2521,7 @@ export class SuryaEngine {
     document.body.dataset.state = p;
     if (p !== 'playing') {
       this.input?.releasePointerLock();
+      this.audio?.updateWaterAmbience(0, false);
     }
     this.updateBeaconVisual();
   }
@@ -2078,6 +2529,69 @@ export class SuryaEngine {
   private showToast(msg: string): void {
     this.toastMessage = msg;
     this.toastTimer = 3.4;
+  }
+
+  private getActiveMissionGpsTarget(step: MissionStepDef): {
+    x: number;
+    y: number;
+    z: number;
+    isAirborne: boolean;
+  } {
+    let tx = step.targetX;
+    let ty = step.targetY;
+    let tz = step.targetZ;
+
+    if (step.action === 'collect_sky_cores') {
+      let bestDist = Infinity;
+      for (const c of this.pickups) {
+        if (c.collected || !c.isSkyCore) continue;
+        const d = distance3D(this.px, this.py, this.pz, c.x, c.y, c.z);
+        if (d < bestDist) {
+          bestDist = d;
+          tx = c.x;
+          ty = c.y;
+          tz = c.z;
+        }
+      }
+    } else if (step.action === 'destroy_targets') {
+      let bestDist = Infinity;
+      for (const e of this.enemies) {
+        if (e.state === 'ko' || e.kind === 'police') continue;
+        if (!e.isMissionTarget && e.kind !== 'syndicate_gunship' && e.kind !== 'enforcer') continue;
+        const ey = e.kind === 'syndicate_gunship' ? e.y : e.y + 1.4;
+        const d = distance3D(this.px, this.py, this.pz, e.x, ey, e.z);
+        if (d < bestDist) {
+          bestDist = d;
+          tx = e.x;
+          ty = ey;
+          tz = e.z;
+        }
+      }
+    } else if (step.action === 'board_flying_vehicle') {
+      if (this.activeVehicle) {
+        if (this.activeVehicle.phys.y < 14) {
+          tx = this.px;
+          ty = 20;
+          tz = this.pz;
+        }
+      } else {
+        let bestDist = Infinity;
+        for (const v of this.vehicles) {
+          if (v.phys.wrecked || v.isPolice) continue;
+          const d = Math.hypot(v.phys.x - this.px, v.phys.z - this.pz);
+          if (d < bestDist) {
+            bestDist = d;
+            tx = v.phys.x;
+            ty = v.phys.y + 1.4;
+            tz = v.phys.z;
+          }
+        }
+      }
+    }
+
+    const groundY = groundHeightAt(tx, tz);
+    const isAirborne = ty - groundY > 3.5 || Math.abs(ty - this.py) >= 3.5;
+    return { x: tx, y: ty, z: tz, isAirborne };
   }
 
   private updateBeaconVisual(): void {
@@ -2091,8 +2605,17 @@ export class SuryaEngine {
       this.beaconGroup.visible = false;
       return;
     }
+    const gps = this.getActiveMissionGpsTarget(step);
     this.beaconGroup.visible = true;
-    this.beaconGroup.position.set(step.targetX, step.targetY, step.targetZ);
+    this.beaconTargetIsAirborne = gps.isAirborne;
+    this.beaconGroup.position.set(gps.x, gps.y, gps.z);
+    if (this.beaconArrowMat) {
+      this.beaconArrowMat.color.setHex(gps.isAirborne ? 0xfbbf24 : 0x22d3ee);
+    }
+    if (this.beaconBeam) {
+      // Extend beam downwards if target floats in the air so it connects clearly to the skyline
+      this.beaconBeam.position.y = gps.isAirborne ? -gps.y * 0.5 + 10 : 18;
+    }
   }
 
   private bindEvents(): void {
@@ -2102,6 +2625,8 @@ export class SuryaEngine {
 
     const canvas = this.renderer.domElement;
     canvas.addEventListener('wheel', this.handleWheel, { passive: true });
+    canvas.addEventListener('webglcontextlost', this.handleContextLost);
+    canvas.addEventListener('webglcontextrestored', this.handleContextRestored);
 
     (window as unknown as Record<string, unknown>).__suryaDebug = {
       warpPlayer: (x: number, z: number, camYaw = 0, y?: number) => {
@@ -2212,6 +2737,18 @@ export class SuryaEngine {
     };
   }
 
+  private handleContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.webglContextLost = true;
+    this.showToast('Graphics context paused — restoring...');
+  };
+
+  private handleContextRestored = (): void => {
+    this.webglContextLost = false;
+    this.renderer.compile(this.scene, this.camera);
+    this.showToast('Graphics context restored');
+  };
+
   private handleResize = (): void => {
     if (this.disposed) return;
     const w = this.container.clientWidth || window.innerWidth;
@@ -2219,7 +2756,9 @@ export class SuryaEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
-    this.renderer.render(this.scene, this.camera);
+    if (!this.webglContextLost) {
+      this.renderer.render(this.scene, this.camera);
+    }
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
@@ -2343,7 +2882,10 @@ export class SuryaEngine {
       this.updatePlaying(dt);
     }
 
-    this.renderer.render(this.scene, this.camera);
+    if (!this.webglContextLost) {
+      this.waterSystem?.renderReflection(this.renderer, this.camera);
+      this.renderer.render(this.scene, this.camera);
+    }
     this.scheduleNextFrame(false);
   };
 
@@ -2372,20 +2914,27 @@ export class SuryaEngine {
     skyU.turbidity.value = isRain ? 18 : isOvercast ? 14 : 10;
     skyU.rayleigh.value = isNight ? 0.6 : isDusk ? 2.8 : 1.5;
 
+    const bgCol = this.scene.background as THREE.Color;
     if (isNight) {
       _skyColor.setHex(0x0b1020);
+      _skyZenithColor.setHex(0x060b18);
+      _skyHorizonColor.setHex(0x162238);
       this.sunLight.intensity = 0.35;
       this.sunLight.color.setHex(0x93c5fd);
       this.hemiLight.intensity = 0.42;
       this.rimLight.intensity = 0.85;
     } else if (isDusk) {
       _skyColor.setHex(0x281e2c);
+      _skyZenithColor.setHex(0x2b2448);
+      _skyHorizonColor.setHex(0xd97736);
       this.sunLight.intensity = isRain ? 0.85 : 1.5;
       this.sunLight.color.setHex(0xffc98b);
       this.hemiLight.intensity = 0.48;
       this.rimLight.intensity = 0.65;
     } else {
       _skyColor.setHex(0x6088b5);
+      _skyZenithColor.setHex(0x255794);
+      _skyHorizonColor.setHex(0x8bb3d9);
       this.sunLight.intensity = isRain ? 0.95 : isOvercast ? 1.15 : 1.85;
       this.sunLight.color.setHex(0xfff5e4);
       this.hemiLight.intensity = 0.65;
@@ -2393,22 +2942,48 @@ export class SuryaEngine {
     }
 
     if (isRain) {
-      _fogColor.copy(_skyColor).lerp(_skyColor.clone().setHex(0x162032), 0.45);
-      this.scene.background = _fogColor.clone();
-      (this.scene.fog as THREE.FogExp2).color.copy(_fogColor);
-      (this.scene.fog as THREE.FogExp2).density = 0.0072;
-    } else if (isOvercast) {
-      _fogColor.copy(_skyColor).lerp(_skyColor.clone().setHex(0x334155), 0.32);
-      this.scene.background = _fogColor.clone();
+      _lerpTargetColor.setHex(0x162032);
+      _fogColor.copy(_skyColor).lerp(_lerpTargetColor, 0.45);
+      _skyZenithColor.lerp(_lerpTargetColor, 0.58);
+      _skyHorizonColor.lerp(_lerpTargetColor, 0.55);
+      bgCol.copy(_fogColor);
       (this.scene.fog as THREE.FogExp2).color.copy(_fogColor);
       (this.scene.fog as THREE.FogExp2).density = 0.0048;
+    } else if (isOvercast) {
+      _lerpTargetColor.setHex(0x334155);
+      _fogColor.copy(_skyColor).lerp(_lerpTargetColor, 0.32);
+      _skyZenithColor.lerp(_lerpTargetColor, 0.42);
+      _skyHorizonColor.lerp(_lerpTargetColor, 0.38);
+      bgCol.copy(_fogColor);
+      (this.scene.fog as THREE.FogExp2).color.copy(_fogColor);
+      (this.scene.fog as THREE.FogExp2).density = 0.0032;
     } else {
-      this.scene.background = _skyColor.clone();
+      bgCol.copy(_skyColor);
       (this.scene.fog as THREE.FogExp2).color.copy(_skyColor);
-      (this.scene.fog as THREE.FogExp2).density = isNight ? 0.0036 : 0.0025;
+      (this.scene.fog as THREE.FogExp2).density = isNight ? 0.0021 : 0.0012;
     }
 
-    this.sunLight.position.set(_v1.x * 75, Math.max(12, _v1.y * 85), _v1.z * 75);
+    if (this.worldStreamer) {
+      const sx = this.phase === 'playing' ? this.px : 0;
+      const sz = this.phase === 'playing' ? this.pz : 14;
+      if (this.worldStreamer.update(sx, sz, 2)) {
+        this.syncRaycastObstacles();
+      }
+    }
+
+    // Texel-snapped player-tracking directional shadow frustum (fixes 75m origin drop-off & eliminates shadow shimmer)
+    const focusX = this.phase === 'playing' ? this.px : this.camTarget.x;
+    const focusZ = this.phase === 'playing' ? this.pz : this.camTarget.z;
+    const texelSize = (SUN_SHADOW_FRUSTUM_HALF * 2) / SUN_SHADOW_MAP_SIZE;
+    const snapX = Math.round(focusX / texelSize) * texelSize;
+    const snapZ = Math.round(focusZ / texelSize) * texelSize;
+    this.sunLight.target.position.set(snapX, 0, snapZ);
+    this.sunLight.position.set(
+      snapX + _v1.x * 75,
+      Math.max(12, _v1.y * 85),
+      snapZ + _v1.z * 75,
+    );
+    _sunDirVec.copy(this.sunLight.position).sub(this.sunLight.target.position).normalize();
 
     const lampGlow = isNight ? 2.4 : isDusk || isRain ? 1.5 : 0.25;
     for (const lm of this.streetLampMats) {
@@ -2482,6 +3057,81 @@ export class SuryaEngine {
       boat.position.y = 0.2 + Math.sin(this.elapsed * 1.8 + phase) * 0.04;
       boat.rotation.z = Math.sin(this.elapsed * 1.3 + phase) * 0.025;
     }
+
+    // Dynamic wakes for player, skimming/wading vehicles, and Dal Lake boats
+    const pWater = getWaterSampleAt(this.px, this.pz);
+    const pSpeed = Math.hypot(this.pvx, this.pvz);
+    if (pWater.inWater && this.py <= pWater.surfaceY + 0.65) {
+      this.waterWakes[0].x = this.px;
+      this.waterWakes[0].z = this.pz;
+      this.waterWakes[0].intensity = Math.min(1, 0.35 + pSpeed * 0.12);
+      this.waterWakes[0].radius = 1.4;
+    } else {
+      this.waterWakes[0].intensity = 0;
+    }
+
+    if (this.activeVehicle) {
+      const vp = this.activeVehicle.phys;
+      const vWater = getWaterSampleAt(vp.x, vp.z);
+      const lowHover = vp.y <= (vWater.inWater ? vWater.surfaceY + 3.0 : 2.0);
+      if (vWater.inWater && lowHover) {
+        this.waterWakes[1].x = vp.x;
+        this.waterWakes[1].z = vp.z;
+        this.waterWakes[1].intensity = Math.min(1, 0.45 + Math.abs(vp.speed) * 0.08);
+        this.waterWakes[1].radius = 2.6;
+      } else {
+        this.waterWakes[1].intensity = 0;
+      }
+    } else {
+      this.waterWakes[1].intensity = 0;
+    }
+
+    for (let b = 0; b < 2; b++) {
+      const boat = this.dalBoats[b];
+      if (boat) {
+        this.waterWakes[2 + b].x = -40 + boat.position.x;
+        this.waterWakes[2 + b].z = 44 + boat.position.z;
+        this.waterWakes[2 + b].intensity = 0.32;
+        this.waterWakes[2 + b].radius = 1.35;
+      } else {
+        this.waterWakes[2 + b].intensity = 0;
+      }
+    }
+
+    const fog = this.scene.fog as THREE.FogExp2;
+    const rainIntensity =
+      this.settings.weather === 'rain' ? 1.0 : this.settings.weather === 'overcast' ? 0.18 : 0.0;
+    const isNight = this.timeOfDayHours < 6.0 || this.timeOfDayHours > 18.8;
+    this.waterSystem?.update({
+      time: this.elapsed,
+      sunDir: _sunDirVec,
+      sunColor: this.sunLight.color,
+      skyZenith: _skyZenithColor,
+      skyHorizon: _skyHorizonColor,
+      fogColor: fog.color,
+      fogDensity: fog.density,
+      rainIntensity,
+      isNight,
+      wakes: this.waterWakes,
+    });
+
+    if (this.phase === 'playing') {
+      const gangaDx = Math.max(0, Math.abs(this.px - 89) - 19);
+      const gangaDz = Math.max(0, Math.abs(this.pz) - 915);
+      const distGanga = Math.hypot(gangaDx, gangaDz);
+      const dalDx = Math.max(0, Math.abs(this.px + 40) - 11);
+      const dalDz = Math.max(0, Math.abs(this.pz - 44) - 9);
+      const distDal = Math.hypot(dalDx, dalDz);
+      const distPark = Math.max(0, Math.hypot(this.px - CENTRAL_PARK_ZONE.lakeX, this.pz - CENTRAL_PARK_ZONE.lakeZ) - CENTRAL_PARK_ZONE.lakeRadius);
+      const hDx = Math.max(0, HARBOUR_BASIN.minX - this.px, this.px - HARBOUR_BASIN.maxX);
+      const hDz = Math.max(0, HARBOUR_BASIN.minZ - this.pz, this.pz - HARBOUR_BASIN.maxZ);
+      const distHarbour = Math.hypot(hDx, hDz);
+      const nearestWaterDist = Math.min(distGanga, distDal, distPark, distHarbour);
+      const prox = THREE.MathUtils.clamp(1 - nearestWaterDist / 42, 0, 1);
+      this.audio.updateWaterAmbience(prox, this.inWater);
+    } else {
+      this.audio.updateWaterAmbience(0, false);
+    }
   }
 
   private updateTitleTour(dt: number): void {
@@ -2531,8 +3181,15 @@ export class SuryaEngine {
     this.updateVenuesAndDoors(dt);
     this.updateDestructibles(dt);
 
+    this.updateBeaconVisual();
     if (this.beaconGroup.visible) {
       this.beaconBeam.rotation.y += dt * 1.4;
+      if (this.beaconAirArrow) {
+        this.beaconAirArrow.rotation.y += dt * 2.4;
+        const pulseScale = this.beaconTargetIsAirborne ? 1.25 + Math.sin(this.elapsed * 6) * 0.14 : 1.0;
+        this.beaconAirArrow.scale.setScalar(pulseScale);
+        this.beaconAirArrow.position.y = 3.0 + Math.sin(this.elapsed * 4.5) * 0.45;
+      }
     }
 
     // Ambient blinking on Player & Story NPCs
@@ -2583,11 +3240,7 @@ export class SuryaEngine {
       this.triggerFlightToggleAction();
     }
     if (this.input.justPressed.has('KeyH') && this.activeVehicle) {
-      this.activeVehicle.phys.hoverLock = !this.activeVehicle.phys.hoverLock;
-      this.showToast(
-        this.activeVehicle.phys.hoverLock ? 'Hover Assist Locked' : 'Hover Assist Off (Free Sink)',
-      );
-      this.emitHud();
+      this.triggerHoverToggleAction();
     }
     if (this.input.justPressed.has('KeyL') && this.activeVehicle) {
       if (this.activeVehicle.phys.flightMode !== 'ground') {
@@ -2597,6 +3250,7 @@ export class SuryaEngine {
     }
     if (
       this.input.isMouseFiring ||
+      this.input.virtualFire ||
       this.input.justPressed.has('KeyJ') ||
       this.input.keys.has('KeyJ')
     ) {
@@ -2693,13 +3347,23 @@ export class SuryaEngine {
   private checkAnyPoliceVisualContact(): boolean {
     if (this.policeState.stars <= 0) return false;
     const maxSight = this.crouching ? 26 : 44;
-    const colliders = STATIC_COLLIDERS;
 
     for (const v of this.vehicles) {
       if (!v.isPolice || v.occupiedByPlayer || v.phys.wrecked) continue;
       const dist = distance3D(v.phys.x, v.phys.y, v.phys.z, this.px, this.py, this.pz);
       if (dist <= maxSight + 8) {
-        if (hasLineOfSight2D(v.phys.x, v.phys.z, this.px, this.pz, colliders, v.phys.y + 1.4, this.py + 1.4)) {
+        if (
+          hasLineOfSight2DGrid(
+            v.phys.x,
+            v.phys.z,
+            this.px,
+            this.pz,
+            STATIC_COLLIDER_GRID,
+            this.dynamicColliders,
+            v.phys.y + 1.4,
+            this.py + 1.4,
+          )
+        ) {
           return true;
         }
       }
@@ -2708,12 +3372,57 @@ export class SuryaEngine {
       if (e.kind !== 'police' || e.state === 'ko') continue;
       const dist = distance3D(e.x, e.y, e.z, this.px, this.py, this.pz);
       if (dist <= maxSight) {
-        if (hasLineOfSight2D(e.x, e.z, this.px, this.pz, colliders, e.y + 1.6, this.py + 1.5)) {
+        if (
+          hasLineOfSight2DGrid(
+            e.x,
+            e.z,
+            this.px,
+            this.pz,
+            STATIC_COLLIDER_GRID,
+            this.dynamicColliders,
+            e.y + 1.6,
+            this.py + 1.5,
+          )
+        ) {
           return true;
         }
       }
     }
     return false;
+  }
+
+  private isFightingEnemies(aimPoint?: THREE.Vector3): boolean {
+    const recentEnemyCombat = this.elapsed - this.lastEnemyCombatAt < 7.0;
+    let fightingHostileEnemies = false;
+    let aimingAtHostileEnemy = false;
+
+    for (const e of this.enemies) {
+      if (e.state === 'ko' || e.kind === 'police') continue;
+      const dist = distance3D(this.px, this.py, this.pz, e.x, e.y, e.z);
+      if (dist <= 75) {
+        fightingHostileEnemies = true;
+        break;
+      }
+      if (aimPoint && distance3D(aimPoint.x, aimPoint.y, aimPoint.z, e.x, e.y + 1.0, e.z) <= 10) {
+        aimingAtHostileEnemy = true;
+        break;
+      }
+    }
+
+    if (!fightingHostileEnemies) {
+      const m = getMissionByIndex(this.missionIndex);
+      const step = m.steps[this.missionStepIndex];
+      if (step?.action === 'destroy_targets') {
+        fightingHostileEnemies = true;
+      }
+    }
+
+    return shouldSuppressWeaponFireCrime({
+      fightingHostileEnemies,
+      recentEnemyCombat,
+      aimingAtHostileEnemy,
+      hittingPoliceOrCivilian: false,
+    });
   }
 
   private reportCrime(
@@ -2742,7 +3451,7 @@ export class SuryaEngine {
     for (const c of this.civilians) {
       if (c.koTimer > 0 || c.witnessReported) continue;
       const d = Math.hypot(c.x - cx, c.z - cz);
-      if (d < 26 && hasLineOfSight2D(c.x, c.z, cx, cz, STATIC_COLLIDERS)) {
+      if (d < 26 && hasLineOfSight2DGrid(c.x, c.z, cx, cz, STATIC_COLLIDER_GRID, this.dynamicColliders)) {
         if (c.witnessTimer <= 0) {
           c.witnessTimer = 3.2;
           c.fleeTimer = 5.0;
@@ -2825,6 +3534,22 @@ export class SuryaEngine {
   }
 
   private findNearbyInteractPrompt(): PromptContext | null {
+    // Service stations (Fuel & Garages) work both inside a vehicle and on foot
+    for (const st of SERVICE_STATIONS) {
+      const dSt = Math.hypot(this.px - st.x, this.pz - st.z);
+      if (dSt <= st.radius) {
+        return {
+          kind: 'service_station',
+          id: st.id,
+          label:
+            st.kind === 'garage'
+              ? `${st.name} · Tune & Repair (₹150)`
+              : `${st.name} · Refuel & Repair (₹75)`,
+          serviceKind: st.kind,
+        };
+      }
+    }
+
     if (this.activeVehicle) return null;
 
     // Kiran Rao contact interaction
@@ -3210,18 +3935,27 @@ export class SuryaEngine {
   }
 
   private updateOnFoot(dt: number): void {
-    const fwdInput =
+    const keyFwd =
       (this.input.keys.has('KeyW') || this.input.keys.has('ArrowUp') ? 1 : 0) -
       (this.input.keys.has('KeyS') || this.input.keys.has('ArrowDown') ? 1 : 0);
-    const rightInput =
+    const keyRight =
       (this.input.keys.has('KeyD') || this.input.keys.has('ArrowRight') ? 1 : 0) -
       (this.input.keys.has('KeyA') || this.input.keys.has('ArrowLeft') ? 1 : 0);
+
+    let fwdInput = keyFwd + this.input.virtualMoveY;
+    let rightInput = keyRight + this.input.virtualMoveX;
+    const rawMag = Math.hypot(fwdInput, rightInput);
+    if (rawMag > 1) {
+      fwdInput /= rawMag;
+      rightInput /= rawMag;
+    }
 
     const { moveX, moveZ, length: len } = computeCameraRelativeMove(fwdInput, rightInput, this.camYaw);
 
     if (
       this.cameraMode === 'third_person' &&
       !this.input.isPointerLocked() &&
+      !this.input.touchAimMode &&
       len > 0.1 &&
       !this.input.isDraggingCamera &&
       !this.input.keys.has('KeyQ') &&
@@ -3231,10 +3965,16 @@ export class SuryaEngine {
       this.camYaw = normalizeAngleRad(this.camYaw - rightInput * 0.35 * dt);
     }
 
-    const shiftHeld = this.input.keys.has('ShiftLeft') || this.input.keys.has('ShiftRight');
+    const shiftHeld =
+      this.input.keys.has('ShiftLeft') ||
+      this.input.keys.has('ShiftRight') ||
+      this.input.virtualSprint;
     const isAiming =
       this.activeWeapon !== 'fists' &&
-      (this.aimPoseTimer > 0 || this.input.isMouseFiring || this.input.isRightAiming);
+      (this.aimPoseTimer > 0 ||
+        this.input.isMouseFiring ||
+        this.input.virtualFire ||
+        this.input.isRightAiming);
 
     const rollTriggered =
       this.input.justPressed.has('AltLeft') ||
@@ -3315,12 +4055,12 @@ export class SuryaEngine {
     this.pz += this.pvz * dt;
     this.py += this.pvy * dt;
 
-    const colliders = this.climbing ? STATIC_COLLIDERS : this.getActiveColliders();
-    const col = resolveCircleAabbCollision(
+    const col = resolveCircleAabbCollisionGrid(
       this.px,
       this.pz,
       0.68,
-      colliders,
+      STATIC_COLLIDER_GRID,
+      this.climbing ? undefined : this.dynamicColliders,
       this.openDoorIds,
     );
     this.px = col.x;
@@ -3343,13 +4083,23 @@ export class SuryaEngine {
         ? water.surfaceY - 0.84
         : water.surfaceY - water.depth * 0.35
       : groundY;
-    this.inWater = water.inWater && water.zone === 'ganga' && this.py <= water.surfaceY + 0.15;
+    this.inWater =
+      water.inWater &&
+      (water.zone === 'ganga' || water.depth >= 0.7) &&
+      this.py <= water.surfaceY + 0.15;
+
+    if (water.inWater && !this.prevPlayerInWater && this.py <= water.surfaceY + 0.4) {
+      this.audio.playWaterSplash(water.zone === 'ganga' ? 0.9 : 0.55);
+      this.spawnBurst(this.px, water.surfaceY + 0.08, this.pz, 10, 0xbae6fd, 4.2);
+    }
+    this.prevPlayerInWater = water.inWater;
 
     if (this.py <= floorY) {
       if (!this.pGrounded && this.pvy < -4) {
         this.squashX = 1.22;
         this.squashY = 0.78;
         if (water.inWater) {
+          this.audio.playWaterSplash(1.0);
           this.spawnBurst(this.px, water.surfaceY + 0.08, this.pz, 12, 0x38bdf8, 4.5);
         }
       }
@@ -3367,7 +4117,8 @@ export class SuryaEngine {
     if (water.inWater && planarSpeed > 1.2) {
       this.waterSplashTimer -= dt;
       if (this.waterSplashTimer <= 0) {
-        this.waterSplashTimer = 0.18;
+        this.waterSplashTimer = 0.22;
+        this.audio.playWaterSplash(0.32);
         this.spawnBurst(this.px, water.surfaceY + 0.06, this.pz, 4, 0xbae6fd, 2.6);
       }
     }
@@ -3503,24 +4254,35 @@ export class SuryaEngine {
     const prevHeading = v.phys.heading;
     v.weaponCooldown = Math.max(0, v.weaponCooldown - dt);
 
-    const throttle =
+    const keyThrottle =
       (this.input.keys.has('KeyW') || this.input.keys.has('ArrowUp') ? 1 : 0) -
       (this.input.keys.has('KeyS') || this.input.keys.has('ArrowDown') ? 1 : 0);
-    const steer =
+    const keySteer =
       (this.input.keys.has('KeyA') || this.input.keys.has('ArrowLeft') ? 1 : 0) -
       (this.input.keys.has('KeyD') || this.input.keys.has('ArrowRight') ? 1 : 0);
 
+    const throttle = THREE.MathUtils.clamp(keyThrottle + this.input.virtualMoveY, -1, 1);
+    const steer = THREE.MathUtils.clamp(keySteer - this.input.virtualMoveX, -1, 1);
+
     v.steerInput = steer;
     const isGround = v.phys.flightMode === 'ground';
+    const ascendInput = !isGround && (this.input.keys.has('Space') || this.input.virtualAscend);
+    const descendInput =
+      !isGround &&
+      (this.input.keys.has('KeyC') || this.input.keys.has('ControlLeft') || this.input.virtualDescend);
+    const boostInput =
+      this.input.keys.has('ShiftLeft') || this.input.keys.has('ShiftRight') || this.input.virtualBoost;
+    const handbrakeInput = isGround && (this.input.keys.has('Space') || this.input.virtualHandbrake);
+
     const stepRes = stepVehiclePhysics(
       v.phys,
       {
         throttle,
         steer,
-        ascend: !isGround && this.input.keys.has('Space'),
-        descend: !isGround && (this.input.keys.has('KeyC') || this.input.keys.has('ControlLeft')),
-        boost: this.input.keys.has('ShiftLeft') || this.input.keys.has('ShiftRight'),
-        handbrake: isGround && this.input.keys.has('Space'),
+        ascend: ascendInput,
+        descend: descendInput,
+        boost: boostInput,
+        handbrake: handbrakeInput,
       },
       dt,
       this.getActiveColliders(),
@@ -3529,7 +4291,7 @@ export class SuryaEngine {
     v.phys = stepRes.next;
 
     // Brake light response & water splash feedback if driving across Dal Lake / Ganga shore
-    v.rig.taillightMat.emissiveIntensity = throttle < 0 || (isGround && this.input.keys.has('Space')) ? 5.2 : 1.8;
+    v.rig.taillightMat.emissiveIntensity = throttle < 0 || handbrakeInput ? 5.2 : 1.8;
     const vWater = isGround ? getWaterSampleAt(v.phys.x, v.phys.z) : null;
     if (vWater?.inWater && Math.abs(v.phys.speed) > 2.5) {
       v.phys.speed *= Math.max(0.75, 1 - dt * 1.6);
@@ -3692,7 +4454,14 @@ export class SuryaEngine {
       const isFlying = v.airCruiseAlt > 1.5;
       v.phys.flightMode = isFlying ? 'flying' : 'ground';
 
-      const cruise = v.kind === 'interceptor' ? 14 : 9.5;
+      const cruise =
+        v.trafficRadius > 300
+          ? v.kind === 'interceptor'
+            ? 24
+            : 17
+          : v.kind === 'interceptor'
+            ? 14
+            : 9.5;
       const fwdX = Math.sin(v.phys.heading);
       const fwdZ = Math.cos(v.phys.heading);
       let minAhead = 999;
@@ -3801,7 +4570,9 @@ export class SuryaEngine {
 
       this.audio.playAutocannon();
       this.trauma = Math.min(1, this.trauma + 0.08);
-      this.reportCrime('minor', this.px, this.py, this.pz);
+      if (!this.isFightingEnemies(_aimTarget)) {
+        this.reportCrime('minor', this.px, this.py, this.pz);
+      }
       return;
     }
 
@@ -3869,9 +4640,13 @@ export class SuryaEngine {
       return;
     }
 
-    // Gunfire on foot
-    this.scareNearbyCivilians(this.px, this.pz, 22);
-    this.reportCrime('minor', this.px, this.py, this.pz);
+    // Gunfire on foot — only alert police if firing recklessly in public, NOT while fighting enemies
+    if (this.isFightingEnemies(_aimTarget)) {
+      this.scareNearbyCivilians(this.px, this.pz, 14);
+    } else {
+      this.scareNearbyCivilians(this.px, this.pz, 22);
+      this.reportCrime('minor', this.px, this.py, this.pz);
+    }
 
     const spec = getWeaponSpec(this.activeWeapon);
     this.fireCooldown = spec.cooldown;
@@ -4037,9 +4812,28 @@ export class SuryaEngine {
 
       c.x += c.vx * dt;
       c.z += c.vz * dt;
-      const col = resolveCircleAabbCollision(c.x, c.z, 0.65, STATIC_COLLIDERS);
+      const col = resolveCircleAabbCollisionGrid(c.x, c.z, 0.65, STATIC_COLLIDER_GRID);
       c.x = col.x;
       c.z = col.z;
+
+      // Keep pedestrians out of non-bridge river/lake water
+      const cWater = getWaterSampleAt(c.x, c.z);
+      if (cWater.inWater) {
+        if (cWater.zone === 'ganga') {
+          c.x = c.x < 89 ? 69.8 : 108.6;
+          c.vx = -c.vx;
+          c.waypointX = c.x < 89 ? 54 : 120;
+        } else {
+          const dxDal = c.x + 40;
+          const dzDal = c.z - 44;
+          const dDal = Math.max(0.1, Math.hypot(dxDal, dzDal));
+          c.x = -40 + (dxDal / dDal) * 12.2;
+          c.z = 44 + (dzDal / dDal) * 10.2;
+          c.waypointX = -40 + (dxDal / dDal) * 18;
+          c.waypointZ = 44 + (dzDal / dDal) * 18;
+        }
+      }
+
       const bnd = resolveCircleBounds(c.x, c.z, 0.7, PLAYABLE_RADIUS - 14);
       c.x = bnd.x;
       c.z = bnd.z;
@@ -4205,15 +4999,17 @@ export class SuryaEngine {
         v.rig.blueBeaconMat.emissiveIntensity = strobeA ? 0.35 : 4.2;
       }
 
-      const unitSees = hasLineOfSight2D(
-        v.phys.x,
-        v.phys.z,
-        this.px,
-        this.pz,
-        STATIC_COLLIDERS,
-        v.phys.y + 1.4,
-        this.py + 1.5,
-      ) && distance3D(v.phys.x, v.phys.y, v.phys.z, this.px, this.py, this.pz) < 48;
+      const unitSees =
+        hasLineOfSight2DGrid(
+          v.phys.x,
+          v.phys.z,
+          this.px,
+          this.pz,
+          STATIC_COLLIDER_GRID,
+          this.dynamicColliders,
+          v.phys.y + 1.4,
+          this.py + 1.5,
+        ) && distance3D(v.phys.x, v.phys.y, v.phys.z, this.px, this.py, this.pz) < 48;
 
       const aiState = determineUnitAiState(this.policeState.stage, unitSees, Boolean(v.isRoadblock));
       const lastX = this.policeState.lastKnownX ?? this.px;
@@ -4239,12 +5035,32 @@ export class SuryaEngine {
 
       if (v.isPoliceAir) {
         v.phys.flightMode = 'flying';
-        const targetAlt = Math.max(12, this.py + 6);
-        v.phys.y += (targetAlt - v.phys.y) * Math.min(1, dt * 2.4);
+        let targetAlt = Math.max(12, this.py + 6);
         const desiredAir = dist > 15 ? 21 : 9;
         v.phys.speed = THREE.MathUtils.damp(v.phys.speed, desiredAir, 3.2, dt);
         v.phys.x += Math.sin(v.phys.heading) * v.phys.speed * dt;
         v.phys.z += Math.cos(v.phys.heading) * v.phys.speed * dt;
+
+        // Building collision / rooftop clearance for aerial police interceptors
+        const airCandidates = STATIC_COLLIDER_GRID.queryCircle(v.phys.x, v.phys.z, 3.5, _airBoxScratch);
+        for (let bi = 0; bi < airCandidates.length; bi++) {
+          const box = airCandidates[bi];
+          if (box.doorId && this.openDoorIds.has(box.doorId)) continue;
+          if (v.phys.y < box.height + 1.5) {
+            const minX = box.x - box.halfW - 2.0;
+            const maxX = box.x + box.halfW + 2.0;
+            const minZ = box.z - box.halfD - 2.0;
+            const maxZ = box.z + box.halfD + 2.0;
+            if (v.phys.x > minX && v.phys.x < maxX && v.phys.z > minZ && v.phys.z < maxZ) {
+              targetAlt = Math.max(targetAlt, box.height + 4.0);
+              const pushed = resolveCircleAabbCollision(v.phys.x, v.phys.z, 2.0, [box]);
+              v.phys.x = pushed.x;
+              v.phys.z = pushed.z;
+            }
+          }
+        }
+        v.phys.y += (targetAlt - v.phys.y) * Math.min(1, dt * 2.8);
+
         v.phys.roll = -shortestAngleDelta(v.phys.heading, targetH) * 0.25;
         v.phys.pitch = 0.08;
         this.applyVehicleVisuals(v, dt);
@@ -4264,12 +5080,35 @@ export class SuryaEngine {
 
       v.phys.x += Math.sin(v.phys.heading) * v.phys.speed * dt;
       v.phys.z += Math.cos(v.phys.heading) * v.phys.speed * dt;
-      const col = resolveCircleAabbCollision(v.phys.x, v.phys.z, 1.55, STATIC_COLLIDERS);
+      const col = resolveCircleAabbCollisionGrid(
+        v.phys.x,
+        v.phys.z,
+        1.55,
+        STATIC_COLLIDER_GRID,
+        this.dynamicColliders,
+        this.openDoorIds,
+      );
       if (col.collided) {
         v.phys.x = col.x;
         v.phys.z = col.z;
         v.phys.heading += 1.1 * dt;
       }
+
+      // Keep ground police patrol cars out of deep Cyber-Ganga & Dal Lake water
+      const pCarWater = getWaterSampleAt(v.phys.x, v.phys.z);
+      if (pCarWater.inWater) {
+        if (pCarWater.zone === 'ganga') {
+          v.phys.x = v.phys.x < 89 ? 69.5 : 109.0;
+          v.phys.heading += 0.9 * dt;
+        } else {
+          const dxDal = v.phys.x + 40;
+          const dzDal = v.phys.z - 44;
+          const dDal = Math.max(0.1, Math.hypot(dxDal, dzDal));
+          v.phys.x = -40 + (dxDal / dDal) * 13.0;
+          v.phys.z = 44 + (dzDal / dDal) * 11.0;
+        }
+      }
+
       const bnd = resolveCircleBounds(v.phys.x, v.phys.z, 1.6, PLAYABLE_RADIUS);
       v.phys.x = bnd.x;
       v.phys.z = bnd.z;
@@ -4401,7 +5240,16 @@ export class SuryaEngine {
         const distReal = Math.hypot(this.px - e.x, this.pz - e.z);
         const unitSees =
           distReal < 44 &&
-          hasLineOfSight2D(e.x, e.z, this.px, this.pz, STATIC_COLLIDERS, e.y + 1.6, this.py + 1.5);
+          hasLineOfSight2DGrid(
+            e.x,
+            e.z,
+            this.px,
+            this.pz,
+            STATIC_COLLIDER_GRID,
+            this.dynamicColliders,
+            e.y + 1.6,
+            this.py + 1.5,
+          );
         const ai = determineUnitAiState(this.policeState.stage, unitSees, false);
         const lastX = this.policeState.lastKnownX ?? this.px;
         const lastZ = this.policeState.lastKnownZ ?? this.pz;
@@ -4503,7 +5351,14 @@ export class SuryaEngine {
 
         e.x += e.vx * dt;
         e.z += e.vz * dt;
-        const col = resolveCircleAabbCollision(e.x, e.z, 0.85, STATIC_COLLIDERS);
+        const col = resolveCircleAabbCollisionGrid(
+          e.x,
+          e.z,
+          0.85,
+          STATIC_COLLIDER_GRID,
+          this.dynamicColliders,
+          this.openDoorIds,
+        );
         e.x = col.x;
         e.z = col.z;
       }
@@ -4542,6 +5397,9 @@ export class SuryaEngine {
   }
 
   private executeNpcAttack(e: EnemyEntity, dirX: number, dirZ: number): void {
+    if (e.kind !== 'police') {
+      this.lastEnemyCombatAt = this.elapsed;
+    }
     if (e.kind === 'swarmer') {
       e.punchTimer = 0.24;
       e.punchSide *= -1;
@@ -4582,6 +5440,8 @@ export class SuryaEngine {
 
     if (e.kind === 'police') {
       this.reportCrime('severe', e.x, e.y, e.z, 'Police Officer Under Fire!');
+    } else {
+      this.lastEnemyCombatAt = this.elapsed;
     }
 
     if (e.hp <= 0) {
@@ -4649,10 +5509,11 @@ export class SuryaEngine {
         continue;
       }
 
-      // Respect height so high-altitude air combat flies cleanly over rooftops!
+      // Respect height so high-altitude air combat flies cleanly over rooftops (SpatialHashGrid O(1) lookup)!
       let hitWall = false;
-      for (let i = 0; i < STATIC_COLLIDERS.length; i++) {
-        const c = STATIC_COLLIDERS[i];
+      const wallCandidates = STATIC_COLLIDER_GRID.queryCircle(p.x, p.z, 0.5, _projBoxScratch);
+      for (let i = 0; i < wallCandidates.length; i++) {
+        const c = wallCandidates[i];
         if (c.doorId && this.openDoorIds.has(c.doorId)) continue;
         if (p.y > c.height) continue;
         if (Math.abs(p.x - c.x) <= c.halfW && Math.abs(p.z - c.z) <= c.halfD) {
@@ -4766,23 +5627,33 @@ export class SuryaEngine {
         continue;
       }
       const dist = distance3D(c.x, c.y + 1.0, c.z, this.px, this.py + 1.0, this.pz);
-      if (dist < (c.isSkyCore ? 4.8 : 2.2)) {
+      if (dist < (c.isSkyCore ? 4.8 : c.isRelic ? 3.2 : 2.2)) {
         c.collected = true;
-        c.respawnTimer = 14;
+        c.respawnTimer = c.isRelic ? 999999 : 14;
         c.mesh.visible = false;
         this.coresCollected += 1;
-        this.credits += 250;
-        this.score += 300;
-        this.hp = Math.min(this.maxHp, this.hp + 15);
+        this.credits += c.isRelic ? 500 : 250;
+        this.score += c.isRelic ? 500 : 300;
+        this.hp = Math.min(this.maxHp, this.hp + (c.isRelic ? 30 : 15));
+        if (c.isRelic) {
+          this.shield = Math.min(this.maxShield, this.shield + 35);
+          if (c.relicId) {
+            this.collectedRelicIds.add(c.relicId);
+            this.saveProgress();
+          }
+          this.showToast(
+            `Relic Found (${this.collectedRelicIds.size}/${EXPLORATION_RELICS.length}): ${c.relicName ?? 'Surya Relic'} (+₹500)`,
+          );
+        }
         this.audio.playPickup(this.coresCollected);
-        this.spawnBurst(c.x, c.y + 1.3, c.z, 14, 0xfbbf24, 6);
+        this.spawnBurst(c.x, c.y + 1.3, c.z, c.isRelic ? 20 : 14, c.isRelic ? 0xec4899 : 0xfbbf24, 6);
 
         if (c.isSkyCore && step?.action === 'collect_sky_cores') {
           this.missionStepProgress += 1;
           if (this.missionStepProgress >= step.targetCount) {
             this.completeCurrentMissionStep();
           } else {
-            this.showToast(`Sky-Core ${this.missionStepProgress}/${step.targetCount} Intercepted!`);
+            this.showToast(`Telemetry Core ${this.missionStepProgress}/${step.targetCount} Secured!`);
           }
         }
         this.emitHud();
@@ -4797,19 +5668,25 @@ export class SuryaEngine {
     if (!step) return;
 
     if (step.action === 'collect_sky_cores') {
-      // Spawn 3 aerial telemetry cores above Surya Nagar skyline
-      const skySpots: [number, number, number][] = [
-        [0, 16, -20],
-        [-30, 19, -30],
-        [30, 21, -28],
-      ];
-      skySpots.forEach(([sx, sy, sz], idx) => {
+      const spots: [number, number, number][] =
+        m.id === 'story_m4'
+          ? [
+              [430, 1.4, 405],
+              [525, 1.4, 405],
+              [470, 1.4, 615],
+            ]
+          : [
+              [0, 16, -20],
+              [-30, 19, -30],
+              [30, 21, -28],
+            ];
+      spots.forEach(([sx, sy, sz], idx) => {
         const mesh = createCorePickup();
         mesh.scale.setScalar(1.45);
         mesh.position.set(sx, sy, sz);
         this.scene.add(mesh);
         this.pickups.push({
-          id: `skycore_${idx}`,
+          id: `skycore_${m.id}_${idx}`,
           mesh,
           x: sx,
           y: sy,
@@ -4820,12 +5697,41 @@ export class SuryaEngine {
         });
       });
     } else if (step.action === 'destroy_targets') {
-      // Spawn Rana's Syndicate Squadron at ISRO Orbital Plaza
-      this.spawnEnemy('syndicate_gunship', 32, -32, 14, true);
-      this.spawnEnemy('syndicate_gunship', 42, -40, 17, true);
-      this.spawnEnemy('enforcer', 35, -34, undefined, true);
-      this.spawnEnemy('enforcer', 39, -38, undefined, true);
-      this.showToast('Rana Syndicate Gunships & Enforcers Engaged!');
+      if (m.id === 'story_m4') {
+        this.spawnEnemy('syndicate_gunship', 430, 405, 15, true);
+        this.spawnEnemy('syndicate_gunship', 505, 420, 17, true);
+        this.spawnEnemy('enforcer', 405, 405, undefined, true);
+        this.spawnEnemy('enforcer', 455, 405, undefined, true);
+        this.spawnEnemy('enforcer', 495, 405, undefined, true);
+        this.showToast('Harbour Dock Security & Gunships Engaged!');
+      } else if (m.id === 'story_m5') {
+        this.spawnEnemy('syndicate_gunship', -608, 372, 15, true);
+        this.spawnEnemy('syndicate_gunship', -590, 390, 18, true);
+        this.spawnEnemy('enforcer', -580, 360, undefined, true);
+        this.spawnEnemy('enforcer', -595, 385, undefined, true);
+        this.spawnEnemy('enforcer', -625, 365, undefined, true);
+        this.showToast('Kala Pani Max Warden Squadron Alerted!');
+      } else if (m.id === 'story_m6') {
+        this.spawnEnemy('syndicate_gunship', 46, -542, 15, true);
+        this.spawnEnemy('enforcer', 34, -536, undefined, true);
+        this.spawnEnemy('enforcer', 54, -536, undefined, true);
+        this.spawnEnemy('enforcer', 46, -552, undefined, true);
+        this.showToast('Maya Club Syndicate Strike Captains Engaged!');
+      } else if (m.id === 'story_m7') {
+        this.spawnEnemy('syndicate_gunship', 490, -395, 16, true);
+        this.spawnEnemy('syndicate_gunship', 550, -408, 19, true);
+        this.spawnEnemy('syndicate_gunship', 610, -382, 18, true);
+        this.spawnEnemy('enforcer', 475, -395, undefined, true);
+        this.spawnEnemy('enforcer', 525, -388, undefined, true);
+        this.spawnEnemy('enforcer', 575, -402, undefined, true);
+        this.showToast('Rana Escape Fleet Deployed on Runway 09/27!');
+      } else {
+        this.spawnEnemy('syndicate_gunship', 32, -32, 14, true);
+        this.spawnEnemy('syndicate_gunship', 42, -40, 17, true);
+        this.spawnEnemy('enforcer', 35, -34, undefined, true);
+        this.spawnEnemy('enforcer', 39, -38, undefined, true);
+        this.showToast('Rana Syndicate Gunships & Enforcers Engaged!');
+      }
     }
   }
 
@@ -4889,6 +5795,8 @@ export class SuryaEngine {
     this.score += m.rewardCredits;
     this.missionsCompleted += 1;
     this.missionIndex = Math.min(CAMPAIGN_MISSIONS.length - 1, this.missionIndex + 1);
+    this.highestMissionUnlocked = Math.max(this.highestMissionUnlocked, this.missionIndex);
+    this.saveProgress();
     this.missionStepIndex = 0;
     this.missionStepProgress = 0;
     this.audio.playPickup(4);
@@ -5106,9 +6014,40 @@ export class SuryaEngine {
 
     const m = getMissionByIndex(this.missionIndex);
     const step = m.steps[this.missionStepIndex] ?? m.steps[0];
+    const isFreeRoam = m.id === 'free_roam';
+    const gps = isFreeRoam
+      ? { x: step.targetX, y: step.targetY, z: step.targetZ, isAirborne: false }
+      : this.getActiveMissionGpsTarget(step);
     const distMeters = step
-      ? Math.round(distance3D(this.px, this.py, this.pz, step.targetX, step.targetY, step.targetZ))
+      ? Math.round(distance3D(this.px, this.py, this.pz, gps.x, gps.y, gps.z))
       : 0;
+    const verticalDelta = Math.round(gps.y - this.py);
+
+    // Relative horizontal bearing from current camera look forward vector (-180..180 deg)
+    const camFwdX = -Math.sin(this.camYaw);
+    const camFwdZ = -Math.cos(this.camYaw);
+    const toTargetX = gps.x - this.px;
+    const toTargetZ = gps.z - this.pz;
+    const camAngle = Math.atan2(camFwdX, camFwdZ);
+    const targetAngle = Math.atan2(toTargetX, toTargetZ);
+    const waypointBearingDeg = Math.round(
+      THREE.MathUtils.radToDeg(shortestAngleDelta(targetAngle, camAngle)),
+    );
+
+    // 3D viewport projection for on-screen & edge directional arrow indicator
+    let waypointScreenX: number | null = null;
+    let waypointScreenY: number | null = null;
+    let waypointOnScreen = false;
+    if (!isFreeRoam && this.phase === 'playing') {
+      this.camera.updateMatrixWorld();
+      _v3.set(gps.x, gps.y + (gps.isAirborne ? 1.5 : 1.8), gps.z).project(this.camera);
+      const inFront = _v3.z >= -1 && _v3.z <= 1;
+      const sx = inFront ? (_v3.x + 1) * 0.5 : (1 - _v3.x) * 0.5;
+      const sy = inFront ? (1 - _v3.y) * 0.5 : 0.88;
+      waypointScreenX = Number(sx.toFixed(4));
+      waypointScreenY = Number(sy.toFixed(4));
+      waypointOnScreen = inFront && sx >= 0.06 && sx <= 0.94 && sy >= 0.08 && sy <= 0.9;
+    }
 
     const missionState: MissionStateSnapshot = {
       missionId: m.id,
@@ -5121,11 +6060,17 @@ export class SuryaEngine {
       stepDetail: step.detail,
       stepProgress: this.missionStepProgress,
       stepTarget: step.targetCount,
-      waypointX: step.targetX,
-      waypointY: step.targetY,
-      waypointZ: step.targetZ,
+      waypointX: gps.x,
+      waypointY: gps.y,
+      waypointZ: gps.z,
+      waypointIsAirborne: gps.isAirborne,
+      waypointVerticalDelta: verticalDelta,
+      waypointBearingDeg,
+      waypointScreenX,
+      waypointScreenY,
+      waypointOnScreen,
       distanceMeters: distMeters,
-      isFreeRoam: m.id === 'free_roam',
+      isFreeRoam,
       failReason: this.missionFailReason,
     };
 
@@ -5173,6 +6118,7 @@ export class SuryaEngine {
               : e.kind === 'syndicate_gunship'
                 ? 'enemy_vehicle'
                 : 'enemy',
+          altitude: e.y,
         });
       }
     }
@@ -5186,11 +6132,11 @@ export class SuryaEngine {
     }
     for (const c of this.pickups) {
       if (!c.collected) {
-        blips.push({ x: c.x, z: c.z, kind: 'core' });
+        blips.push({ x: c.x, z: c.z, kind: 'core', altitude: c.y });
       }
     }
     if (!missionState.isFreeRoam) {
-      blips.push({ x: step.targetX, z: step.targetZ, kind: 'waypoint' });
+      blips.push({ x: gps.x, z: gps.z, kind: 'waypoint', altitude: gps.y });
     }
 
     const rawSpeed = this.activeVehicle
@@ -5262,6 +6208,9 @@ export class SuryaEngine {
       missionsCompleted: this.missionsCompleted,
       dronesDestroyed: this.dronesDestroyed,
       coresCollected: this.coresCollected,
+      relicsCollected: this.collectedRelicIds.size,
+      totalRelics: EXPLORATION_RELICS.length,
+      highestMissionUnlocked: this.highestMissionUnlocked,
       missionState,
       activeCutscene,
       timeOfDayHours: Number(this.timeOfDayHours.toFixed(1)),
@@ -5269,6 +6218,7 @@ export class SuryaEngine {
       settings: { ...this.settings },
       muted: this.audio.isMuted(),
       playerX: this.px,
+      playerY: this.py,
       playerZ: this.pz,
       playerHeading: this.pHeading,
       cameraMode: this.cameraMode,
@@ -5286,21 +6236,30 @@ export class SuryaEngine {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     this.renderer.domElement.removeEventListener('wheel', this.handleWheel);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
     this.input?.dispose();
     delete (window as unknown as Record<string, unknown>).__suryaDebug;
 
     this.audio.dispose();
+    this.waterSystem?.dispose();
+    this.worldStreamer?.dispose();
     this.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
-        mesh.geometry?.dispose();
+        if (mesh.geometry && !this.assetRegistry.isTracked(mesh.geometry)) {
+          mesh.geometry.dispose();
+        }
         if (Array.isArray(mesh.material)) {
-          mesh.material.forEach((mat) => mat.dispose());
-        } else {
-          mesh.material?.dispose();
+          mesh.material.forEach((mat) => {
+            if (!this.assetRegistry.isTracked(mat)) mat.dispose();
+          });
+        } else if (mesh.material && !this.assetRegistry.isTracked(mesh.material)) {
+          mesh.material.dispose();
         }
       }
     });
+    this.assetRegistry.disposeAll();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

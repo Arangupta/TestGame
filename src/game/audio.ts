@@ -12,6 +12,8 @@ export class SoundEngine {
   private sirenGain: GainNode | null = null;
   private rainNoiseSrc: AudioBufferSourceNode | null = null;
   private rainGain: GainNode | null = null;
+  private waterNoiseSrc: AudioBufferSourceNode | null = null;
+  private waterGain: GainNode | null = null;
   private sirenTimer = 0;
 
   public isMuted(): boolean {
@@ -42,6 +44,9 @@ export class SoundEngine {
     }
     if (this.rainGain && this.ctx) {
       this.rainGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.1);
+    }
+    if (this.waterGain && this.ctx) {
+      this.waterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.12);
     }
     if (this.droneGain && this.ctx) {
       this.droneGain.gain.setTargetAtTime(
@@ -131,6 +136,84 @@ export class SoundEngine {
       this.rainGain = gain;
     }
     this.rainGain.gain.setTargetAtTime(0.028 * this.volume, ctx.currentTime, 0.2);
+  }
+
+  public updateWaterAmbience(proximity01: number, swimming = false): void {
+    const level = Math.max(0, Math.min(1, proximity01));
+    if (level <= 0.02 || this.muted || this.volume <= 0.01) {
+      if (this.waterGain && this.ctx) {
+        this.waterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.18);
+      }
+      return;
+    }
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    if (!this.waterNoiseSrc || !this.waterGain) {
+      const bufferSize = ctx.sampleRate * 2;
+      const buf = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      let lastOut = 0;
+      for (let i = 0; i < bufferSize; i++) {
+        const white = Math.random() * 2 - 1;
+        // Soft brownian river murmur
+        lastOut = (lastOut + 0.04 * white) / 1.04;
+        data[i] = lastOut * 2.8;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 460;
+      filter.Q.value = 0.65;
+
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start();
+      this.waterNoiseSrc = src;
+      this.waterGain = gain;
+    }
+
+    const targetGain = (swimming ? 0.048 : 0.028) * level * this.volume;
+    this.waterGain.gain.setTargetAtTime(targetGain, ctx.currentTime, 0.22);
+  }
+
+  public playWaterSplash(intensity = 0.7): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const clamped = Math.max(0.2, Math.min(1.2, intensity));
+    const now = ctx.currentTime;
+    const duration = 0.26 * clamped + 0.08;
+    const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * duration), ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp((-i / data.length) * 3.5);
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1100, now);
+    filter.frequency.exponentialRampToValueAtTime(340, now + duration);
+    filter.Q.value = 0.9;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.085 * clamped * this.volume, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(now);
+    src.stop(now + duration + 0.02);
   }
 
   public updateEngine(active: boolean, speedRatio: number, airborne = false): void {
@@ -489,6 +572,7 @@ export class SoundEngine {
       this.droneOsc?.stop();
       this.sirenOsc?.stop();
       this.rainNoiseSrc?.stop();
+      this.waterNoiseSrc?.stop();
       this.ctx?.close();
     } catch {
       // Ignore cleanup errors
@@ -498,6 +582,7 @@ export class SoundEngine {
     this.droneOsc = null;
     this.sirenOsc = null;
     this.rainNoiseSrc = null;
+    this.waterNoiseSrc = null;
     this.ctx = null;
   }
 }

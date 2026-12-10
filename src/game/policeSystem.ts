@@ -4,6 +4,9 @@ import type {
   PoliceAiState,
   PoliceAlertStage,
 } from './types';
+import type { SpatialHashGrid } from './spatialIndex';
+
+const _losScratch: ColliderBox[] = [];
 
 export interface ProgressivePoliceState {
   heat: number; // 0..100 (drives 0..5 stars once alerted)
@@ -115,6 +118,35 @@ export function hasLineOfSight2D(
   return true;
 }
 
+export function hasLineOfSight2DGrid(
+  observerX: number,
+  observerZ: number,
+  targetX: number,
+  targetZ: number,
+  grid: SpatialHashGrid,
+  extraColliders?: readonly ColliderBox[],
+  observerHeightY = 1.6,
+  targetHeightY = 1.6,
+): boolean {
+  const minAlt = Math.min(observerHeightY, targetHeightY);
+  if (minAlt > 26) return true;
+  const candidates = grid.querySegment(observerX, observerZ, targetX, targetZ, _losScratch);
+  if (extraColliders && extraColliders.length > 0) {
+    for (let i = 0; i < extraColliders.length; i++) {
+      candidates.push(extraColliders[i]);
+    }
+  }
+  return hasLineOfSight2D(
+    observerX,
+    observerZ,
+    targetX,
+    targetZ,
+    candidates,
+    observerHeightY,
+    targetHeightY,
+  );
+}
+
 export function starsFromHeat(heat: number): number {
   if (heat < 12) return 0;
   if (heat < 30) return 1;
@@ -217,6 +249,26 @@ export function onWitnessReportedCrime(
   next.searchRadius = Math.max(next.searchRadius, 24 + next.stars * 5);
   next.searchTimer = Math.max(next.searchTimer, 16);
   return next;
+}
+
+/**
+ * Fighting hostile Syndicate enemies (gunships, enforcers, drones, gang targets)
+ * must NOT alert police. Police only respond when the player commits an actual
+ * crime (harming civilians/police, hijacking vehicles, robbing vaults, or reckless
+ * street gunfire with no hostile combat active).
+ */
+export function shouldSuppressWeaponFireCrime(opts: {
+  fightingHostileEnemies: boolean;
+  recentEnemyCombat: boolean;
+  aimingAtHostileEnemy: boolean;
+  hittingPoliceOrCivilian: boolean;
+}): boolean {
+  if (opts.hittingPoliceOrCivilian) return false;
+  return (
+    opts.fightingHostileEnemies ||
+    opts.recentEnemyCombat ||
+    opts.aimingAtHostileEnemy
+  );
 }
 
 export interface PoliceDispatchPlan {
