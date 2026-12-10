@@ -1,0 +1,6 @@
+{
+  "name": "Surya Nagar 2099",
+  "description": "An Indian sci-fi 3D third-person open-world action sandbox built with Three.js featuring hover-rickshaws, futuristic bazaar districts, and drone chases.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

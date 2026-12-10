@@ -1,0 +1,228 @@
+import React from 'react';
+import type { GameSettings, TimeMode, WeatherKind } from '../game/types';
+
+interface SettingsModalProps {
+  open: boolean;
+  settings: GameSettings;
+  onUpdate: (partial: Partial<GameSettings>) => void;
+  onClose: () => void;
+}
+
+const TIME_OPTIONS: { value: TimeMode; label: string }[] = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'day', label: 'Day' },
+  { value: 'dusk', label: 'Dusk' },
+  { value: 'night', label: 'Night' },
+];
+
+const WEATHER_OPTIONS: { value: WeatherKind; label: string }[] = [
+  { value: 'clear', label: 'Clear' },
+  { value: 'overcast', label: 'Overcast' },
+  { value: 'rain', label: 'Rain' },
+];
+
+const TRAFFIC_OPTIONS: { value: GameSettings['trafficDensity']; label: string }[] = [
+  { value: 'low', label: 'Low' },
+  { value: 'normal', label: 'Normal' },
+  { value: 'high', label: 'High' },
+];
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  open,
+  settings,
+  onUpdate,
+  onClose,
+}) => {
+  if (!open) return null;
+
+  return (
+    <div className="fixed inset-0 z-40 bg-black/75 pointer-events-auto flex items-center justify-center p-4">
+      <div
+        data-testid="settings-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-modal-title"
+        className="w-full max-w-md bg-[#0b101d] border border-amber-500/45 rounded-lg p-6 shadow-2xl text-slate-100"
+      >
+        <div className="flex items-center justify-between gap-4 border-b border-slate-800 pb-3.5">
+          <div>
+            <div className="text-[11px] font-bold uppercase tracking-widest text-amber-400">
+              World & Controls
+            </div>
+            <h2 id="settings-modal-title" className="font-display text-xl font-bold text-white">
+              Settings
+            </h2>
+          </div>
+
+          <button
+            type="button"
+            data-testid="close-settings-btn"
+            onClick={onClose}
+            className="px-3.5 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs uppercase tracking-wider cursor-pointer"
+          >
+            Done
+          </button>
+        </div>
+
+        <div className="mt-4 flex flex-col gap-4 text-sm">
+          {/* Time of Day */}
+          <div>
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1.5">
+              Time of Day
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {TIME_OPTIONS.map((opt) => {
+                const active = settings.timeMode === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    data-testid={`setting-time-${opt.value}`}
+                    aria-pressed={active}
+                    onClick={() => onUpdate({ timeMode: opt.value })}
+                    className={`py-2 rounded text-xs font-semibold border cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-amber-500 border-amber-400 text-slate-950 font-bold'
+                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Weather */}
+          <div>
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1.5">
+              Weather
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {WEATHER_OPTIONS.map((opt) => {
+                const active = settings.weather === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    data-testid={`setting-weather-${opt.value}`}
+                    aria-pressed={active}
+                    onClick={() => onUpdate({ weather: opt.value })}
+                    className={`py-2 rounded text-xs font-semibold border cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-cyan-400 border-cyan-300 text-slate-950 font-bold'
+                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Master Volume */}
+          <div>
+            <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1">
+              <label htmlFor="settings-volume">Master Volume</label>
+              <span className="font-mono-tabular text-amber-300">
+                {Math.round(settings.masterVolume * 100)}%
+              </span>
+            </div>
+            <input
+              id="settings-volume"
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={settings.masterVolume}
+              onChange={(e) => onUpdate({ masterVolume: Number(e.target.value) })}
+              className="w-full accent-amber-400 cursor-pointer"
+            />
+          </div>
+
+          {/* Mouse Sensitivity */}
+          <div>
+            <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1">
+              <label htmlFor="settings-sensitivity">Camera Sensitivity</label>
+              <span className="font-mono-tabular text-cyan-300">
+                {settings.mouseSensitivity.toFixed(1)}x
+              </span>
+            </div>
+            <input
+              id="settings-sensitivity"
+              type="range"
+              min={0.5}
+              max={2.0}
+              step={0.1}
+              value={settings.mouseSensitivity}
+              onChange={(e) => onUpdate({ mouseSensitivity: Number(e.target.value) })}
+              className="w-full accent-cyan-400 cursor-pointer"
+            />
+          </div>
+
+          {/* Shadows & Traffic Density */}
+          <div className="grid grid-cols-2 gap-3 pt-1">
+            <div>
+              <div className="text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1.5">
+                Dynamic Shadows
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={settings.shadows}
+                  onClick={() => onUpdate({ shadows: true })}
+                  className={`py-1.5 rounded text-xs font-semibold border cursor-pointer ${
+                    settings.shadows
+                      ? 'bg-emerald-400 border-emerald-300 text-slate-950 font-bold'
+                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  On
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={!settings.shadows}
+                  onClick={() => onUpdate({ shadows: false })}
+                  className={`py-1.5 rounded text-xs font-semibold border cursor-pointer ${
+                    !settings.shadows
+                      ? 'bg-amber-500 border-amber-400 text-slate-950 font-bold'
+                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  Off
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1.5">
+                Traffic Density
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {TRAFFIC_OPTIONS.map((opt) => {
+                  const active = settings.trafficDensity === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => onUpdate({ trafficDensity: opt.value })}
+                      className={`py-1.5 rounded text-[11px] font-semibold border cursor-pointer ${
+                        active
+                          ? 'bg-amber-500 border-amber-400 text-slate-950 font-bold'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
