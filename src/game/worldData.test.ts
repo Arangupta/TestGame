@@ -9,20 +9,26 @@ import {
   CITY_BUILDINGS,
   cycleWeapon,
   ENTERABLE_VENUES,
+  findNearbyHidingSpot,
   FOOD_MENU_ITEMS,
   getDistrictAt,
   getVenueAtPosition,
   getWeaponSpec,
   groundHeightAt,
   GYM_EXERCISES,
+  HIDING_SPOTS,
+  isInsideCityAlley,
+  isInsideUndergroundZone,
   MID_HIGHWAY_RADIUS,
   OUTER_HIGHWAY_RADIUS,
   PERIMETER_HIGHWAY_RADIUS,
   PLAYABLE_RADIUS,
+  PRISON_COMPOUND,
   resolveCircleAabbCollision,
   resolveCircleBounds,
   shortestAngleDelta,
   STATIC_COLLIDERS,
+  UNDERGROUND_ZONES,
   updateWantedHeat,
   WEAPON_SHOP_ITEMS,
   type PurePlayerStats,
@@ -220,3 +226,50 @@ test('all 10 exploration relics and 8 service stations sit inside playable city 
     );
   }
 });
+
+test('UNDERGROUND_ZONES and HIDING_SPOTS are inside playable city and detectable via helper queries', () => {
+  assert.ok(UNDERGROUND_ZONES.length >= 3);
+  for (const ug of UNDERGROUND_ZONES) {
+    assert.ok(Math.hypot(ug.x, ug.z) < PLAYABLE_RADIUS - 10, `${ug.id} outside playable radius`);
+    const col = resolveCircleAabbCollision(ug.x, ug.z, 0.7, STATIC_COLLIDERS);
+    assert.equal(col.collided, false, `${ug.id} center should be walkable`);
+    assert.equal(isInsideUndergroundZone(ug.x, 0, ug.z)?.id, ug.id);
+    assert.equal(isInsideUndergroundZone(ug.x, ug.h + 2, ug.z), null);
+  }
+
+  assert.ok(HIDING_SPOTS.length >= 8);
+  for (const spot of HIDING_SPOTS) {
+    assert.ok(Math.hypot(spot.x, spot.z) < PLAYABLE_RADIUS - 10, `${spot.id} outside playable radius`);
+    assert.equal(findNearbyHidingSpot(spot.x, spot.y, spot.z)?.id, spot.id);
+  }
+
+  assert.equal(isInsideCityAlley(-36, -24), true);
+});
+
+test('PRISON_COMPOUND has walkable courtyard and South gate toggles cleanly with civic_prison_gate', () => {
+  const yard = resolveCircleAabbCollision(
+    PRISON_COMPOUND.yardSpawnX,
+    PRISON_COMPOUND.yardSpawnZ,
+    0.7,
+    STATIC_COLLIDERS,
+  );
+  assert.equal(yard.collided, false);
+
+  const closedGate = resolveCircleAabbCollision(
+    PRISON_COMPOUND.gateX,
+    PRISON_COMPOUND.gateZ,
+    0.7,
+    STATIC_COLLIDERS,
+  );
+  assert.equal(closedGate.collided, true);
+
+  const openedGate = resolveCircleAabbCollision(
+    PRISON_COMPOUND.gateX,
+    PRISON_COMPOUND.gateZ,
+    0.7,
+    STATIC_COLLIDERS,
+    new Set(['civic_prison_gate']),
+  );
+  assert.equal(openedGate.collided, false);
+});
+

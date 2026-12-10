@@ -1,13 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeArrestBailCost,
   computeEscalatedPoliceResponse,
+  computePrisonSentenceSec,
   createInitialPoliceState,
   determineUnitAiState,
+  evaluatePlayerStealth,
   hasLineOfSight2D,
+  notifyVehicleOrOutfitSwitch,
   onWitnessReportedCrime,
   registerCrimeOffense,
   shouldSuppressWeaponFireCrime,
+  stepArrestProgress,
   stepProgressivePoliceState,
 } from './policeSystem';
 import {
@@ -223,3 +228,194 @@ test('fighting hostile enemies suppresses police alert while real crimes still t
     false,
   );
 });
+
+test('evaluatePlayerStealth evaluates underground, interior, hiding spot, rooftop, alley, and discreet parking multipliers cleanly', () => {
+  const underground = evaluatePlayerStealth({
+    insideBuilding: false,
+    inUndergroundArea: true,
+    inHidingSpot: false,
+    inAlley: false,
+    onRooftop: false,
+    discreetParking: false,
+    isCrouching: true,
+    vehicleSwapped: false,
+    outfitDisguised: false,
+  });
+  assert.equal(underground.concealed, true);
+  assert.equal(underground.hideAirUnits, true);
+  assert.equal(underground.reason, 'Underground Cover');
+  assert.ok(underground.detectionMult < 0.4);
+  assert.ok(underground.decayMultiplier > 2.0);
+
+  const interior = evaluatePlayerStealth({
+    insideBuilding: true,
+    inUndergroundArea: false,
+    inHidingSpot: false,
+    inAlley: false,
+    onRooftop: false,
+    discreetParking: false,
+    isCrouching: false,
+    vehicleSwapped: false,
+    outfitDisguised: false,
+  });
+  assert.equal(interior.hideAirUnits, true);
+  assert.equal(interior.reason, 'Inside Building');
+  assert.ok(interior.detectionMult < 0.4);
+
+  const coverSpot = evaluatePlayerStealth({
+    insideBuilding: false,
+    inUndergroundArea: false,
+    inHidingSpot: true,
+    inAlley: true,
+    onRooftop: false,
+    discreetParking: false,
+    isCrouching: false,
+    vehicleSwapped: false,
+    outfitDisguised: false,
+  });
+  assert.equal(coverSpot.hideAirUnits, false);
+  assert.equal(coverSpot.reason, 'Hiding Cover');
+  assert.ok(coverSpot.detectionMult < 0.4);
+
+  const discreet = evaluatePlayerStealth({
+    insideBuilding: false,
+    inUndergroundArea: false,
+    inHidingSpot: false,
+    inAlley: false,
+    onRooftop: true,
+    discreetParking: true,
+    isCrouching: false,
+    vehicleSwapped: true,
+    outfitDisguised: true,
+  });
+  assert.equal(discreet.concealed, true);
+  assert.equal(discreet.reason, 'Discreet Parking');
+  assert.ok(discreet.decayMultiplier >= 2.5);
+});
+
+test('notifyVehicleOrOutfitSwitch reduces search timer only when unseen during active pursuit', () => {
+  let s = registerCrimeOffense(createInitialPoliceState(), 'severe', 0, 0, 0, true);
+  s.hasVisualContact = true;
+  const blocked = notifyVehicleOrOutfitSwitch(s, { newVehicleId: 'veh_swap_1' });
+  assert.equal(blocked.triggered, false);
+
+  s = { ...s, hasVisualContact: false, flaggedVehicleId: 'veh_orig', flaggedOutfitIndex: 0 };
+  const initialTimer = s.searchTimer;
+  const swappedVeh = notifyVehicleOrOutfitSwitch(s, { newVehicleId: 'veh_swap_1' });
+  assert.equal(swappedVeh.triggered, true);
+  assert.equal(swappedVeh.kind, 'vehicle');
+  assert.ok(swappedVeh.next.searchTimer < initialTimer);
+  assert.equal(swappedVeh.next.stage, 'searching');
+
+  const swappedOutfit = notifyVehicleOrOutfitSwitch(swappedVeh.next, { newOutfitIndex: 2 });
+  assert.equal(swappedOutfit.triggered, true);
+  assert.equal(swappedOutfit.kind, 'outfit');
+  assert.ok(swappedOutfit.next.searchTimer < swappedVeh.next.searchTimer);
+});
+
+test('searchIntensity decays monotonically, pauses spawns below 0.28, transitions to withdrawing, and terminates cleanly', () => {
+  assert.equal(determineUnitAiState('searching', false, false, true), 'withdraw');
+  assert.deepEqual(computeEscalatedPoliceResponse(3, 'searching', 0, 0.2), {
+    groundPatrolCars: 0,
+    footOfficers: 0,
+    airInterceptors: 0,
+    roadblocks: 0,
+  });
+
+  let s = registerCrimeOffense(createInitialPoliceState(), 'severe', 0, 0, 0, true);
+  s = stepProgressivePoliceState(s, 2.5, 10, 0, 10, false, true, { decayMultiplier: 2.0 });
+  assert.equal(s.stage, 'searching');
+  let prevIntensity = s.searchIntensity;
+  let sawWithdrawing = false;
+
+  for (let i = 0; i < 20; i++) {
+    s = stepProgressivePoliceState(s, 1.0, 12, 0, 12, false, true, { decayMultiplier: 2.0 });
+    assert.ok(s.searchIntensity <= prevIntensity + 1e-6);
+    prevIntensity = s.searchIntensity;
+    if (s.withdrawing && s.stars > 0) {
+      sawWithdrawing = true;
+    }
+    if (s.stars === 0) break;
+  }
+
+  assert.equal(sawWithdrawing, true);
+  assert.equal(s.stars, 0);
+  assert.equal(s.stage, 'none');
+  assert.equal(s.withdrawing, true);
+});
+
+test('stepArrestProgress escalates warning -> cuffing -> busted, supports surrendering and break-free decay, and computes bail & sentence', () => {
+  // Cornered low-speed capture escalates through warning -> cuffing -> busted
+  let res = stepArrestProgress(0, 0.4, {
+    policeStars: 2,
+    nearestOfficerDist: 3.2,
+    officerHasLos: true,
+    playerSpeed: 0.5,
+    playerHp: 80,
+    maxHp: 100,
+    inVehicle: false,
+    surrendering: false,
+  });
+  assert.equal(res.stage, 'warning');
+  assert.equal(res.busted, false);
+
+  res = stepArrestProgress(res.progress, 0.8, {
+    policeStars: 2,
+    nearestOfficerDist: 3.2,
+    officerHasLos: true,
+    playerSpeed: 0.5,
+    playerHp: 80,
+    maxHp: 100,
+    inVehicle: false,
+    surrendering: false,
+  });
+  assert.equal(res.stage, 'cuffing');
+  assert.equal(res.busted, false);
+
+  res = stepArrestProgress(res.progress, 1.5, {
+    policeStars: 2,
+    nearestOfficerDist: 3.2,
+    officerHasLos: true,
+    playerSpeed: 0.5,
+    playerHp: 80,
+    maxHp: 100,
+    inVehicle: false,
+    surrendering: false,
+  });
+  assert.equal(res.stage, 'busted');
+  assert.equal(res.busted, true);
+
+  // Surrendering triggers rapid arrest
+  const surrenderRes = stepArrestProgress(0.2, 1.0, {
+    policeStars: 1,
+    nearestOfficerDist: 18,
+    officerHasLos: false,
+    playerSpeed: 0,
+    playerHp: 100,
+    maxHp: 100,
+    inVehicle: false,
+    surrendering: true,
+  });
+  assert.equal(surrenderRes.stage, 'busted');
+  assert.equal(surrenderRes.busted, true);
+
+  // Fast break-free decays arrest progress back toward none
+  const breakFree = stepArrestProgress(0.5, 0.8, {
+    policeStars: 2,
+    nearestOfficerDist: 12,
+    officerHasLos: true,
+    playerSpeed: 8.5,
+    playerHp: 80,
+    maxHp: 100,
+    inVehicle: false,
+    surrendering: false,
+  });
+  assert.equal(breakFree.stage, 'none');
+  assert.equal(breakFree.progress, 0);
+
+  assert.equal(computeArrestBailCost(1), 160);
+  assert.equal(computeArrestBailCost(3), 480);
+  assert.equal(computePrisonSentenceSec(1), 18);
+  assert.equal(computePrisonSentenceSec(3), 26);
+});
+

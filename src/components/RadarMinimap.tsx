@@ -23,6 +23,8 @@ interface RadarMinimapProps {
   searchCenterX?: number | null;
   searchCenterZ?: number | null;
   searchRadius?: number;
+  searchIntensity?: number;
+  policeWithdrawing?: boolean;
   policeStage?: PoliceAlertStage;
   waypointX?: number;
   waypointY?: number;
@@ -48,6 +50,8 @@ export const RadarMinimap: React.FC<RadarMinimapProps> = ({
   searchCenterX = null,
   searchCenterZ = null,
   searchRadius = 0,
+  searchIntensity = 1,
+  policeWithdrawing = false,
   policeStage = 'none',
   waypointX,
   waypointY = 0,
@@ -64,7 +68,7 @@ export const RadarMinimap: React.FC<RadarMinimapProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
     const pixelSize = Math.round(size * dpr);
     if (canvas.width !== pixelSize || canvas.height !== pixelSize) {
       canvas.width = pixelSize;
@@ -297,7 +301,7 @@ export const RadarMinimap: React.FC<RadarMinimapProps> = ({
       );
     }
 
-    // Police Search / Investigation Zone Circle
+    // Police Search / Investigation Zone Circle (fades cleanly as searchIntensity decays)
     if (
       (policeStage === 'searching' || policeStage === 'investigating') &&
       searchCenterX !== null &&
@@ -306,17 +310,22 @@ export const RadarMinimap: React.FC<RadarMinimapProps> = ({
     ) {
       const [sx, sz] = toRadar(searchCenterX, searchCenterZ);
       const rPx = searchRadius * scale;
+      const intensity = policeWithdrawing ? Math.min(0.25, searchIntensity) : Math.max(0.08, searchIntensity);
+      const fillAlpha = (policeStage === 'investigating' ? 0.2 : 0.24) * intensity;
+      const strokeAlpha = Math.max(0.18, intensity);
       ctx.save();
       ctx.fillStyle =
         policeStage === 'investigating'
-          ? 'rgba(245, 158, 11, 0.2)'
-          : 'rgba(244, 63, 94, 0.22)';
+          ? `rgba(245, 158, 11, ${fillAlpha.toFixed(3)})`
+          : `rgba(244, 63, 94, ${fillAlpha.toFixed(3)})`;
       ctx.beginPath();
       ctx.arc(sx, sz, rPx, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.strokeStyle =
-        policeStage === 'investigating' ? '#fbbf24' : '#fb7185';
+        policeStage === 'investigating'
+          ? `rgba(251, 191, 36, ${strokeAlpha.toFixed(3)})`
+          : `rgba(251, 113, 133, ${strokeAlpha.toFixed(3)})`;
       ctx.lineWidth = 1.6;
       ctx.setLineDash([4, 3]);
       ctx.stroke();
@@ -560,6 +569,8 @@ export const RadarMinimap: React.FC<RadarMinimapProps> = ({
     searchCenterX,
     searchCenterZ,
     searchRadius,
+    searchIntensity,
+    policeWithdrawing,
     policeStage,
     waypointX,
     waypointY,

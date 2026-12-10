@@ -23,6 +23,22 @@ import {
   type MeleeComboState,
 } from './locomotionSystem';
 import {
+  PLAYER_OUTFITS,
+  advanceClockHours,
+  beginInteraction,
+  createInitialInteractionState,
+  evaluateInteractionPose,
+  findClosestInteractable,
+  requestCancelActiveInteraction,
+  stepInteraction,
+  yawTowardPoint,
+  type InteractionSystemState,
+  type WorldInteractable,
+} from './interactionSystem';
+import {
+  applyPlayerOutfit,
+  createAtmKioskProp,
+  createBeachChairProp,
   createBuildingGroup,
   createCentralParkStage,
   createChakraMonument,
@@ -33,11 +49,18 @@ import {
   createExplorationRelicPickup,
   createEnterableVenueGroup,
   createFlyoverOverpass,
+  createFuelDispenserProp,
   createGangaRiverAndGhats,
+  createGarageWelderProp,
+  createHidingCoverProp,
   createHighwayGantryProp,
   createNpcEnemyModel,
+  createParkBenchProp,
+  createPayphoneProp,
   createPlayerModel,
+  createPrisonGateProp,
   createRoadblockProp,
+  createRooftopElevatorProp,
   createSangamBeachStage,
   createSangamHarbourStage,
   createStoryNpcModel,
@@ -47,9 +70,12 @@ import {
   createTajMahalMonument,
   createToranaAndChaiProps,
   createTrafficLightProp,
+  createUndergroundTunnelProp,
   createVayuAirportStage,
   createVehicleModel,
+  createVendingMachineProp,
   setPlayerRigWeapon,
+  setRigInteractionProp,
   type EnterableVenueInstance,
   type HumanoidRig,
   type NpcEnemyRig,
@@ -57,13 +83,18 @@ import {
   type VehicleRig,
 } from './models';
 import {
+  computeArrestBailCost,
   computeEscalatedPoliceResponse,
+  computePrisonSentenceSec,
   createInitialPoliceState,
   determineUnitAiState,
+  evaluatePlayerStealth,
   hasLineOfSight2DGrid,
+  notifyVehicleOrOutfitSwitch,
   onWitnessReportedCrime,
   registerCrimeOffense,
   shouldSuppressWeaponFireCrime,
+  stepArrestProgress,
   stepProgressivePoliceState,
   type ProgressivePoliceState,
 } from './policeSystem';
@@ -91,6 +122,8 @@ import {
 } from './textures';
 import type {
   ActiveCutsceneSnapshot,
+  ActiveInteractionSnapshot,
+  ArrestStage,
   CameraViewMode,
   ColliderBox,
   CrimeSeverity,
@@ -102,7 +135,9 @@ import type {
   MinimapBlip,
   MissionStateSnapshot,
   MissionStepDef,
+  PrisonStatusSnapshot,
   PromptContext,
+  StealthStatusSnapshot,
   VehicleKind,
   VenueKind,
   WeaponId,
@@ -123,25 +158,35 @@ import {
   CORE_BUILDINGS,
   cycleWeapon,
   ENTERABLE_VENUES,
+  findNearbyHidingSpot,
   FOOD_MENU_ITEMS,
   getDistrictAt,
   getVenueAtPosition,
+  getWalkableRoofHeightAt,
   getWeaponSpec,
   groundHeightAt,
   GYM_EXERCISES,
+  HIDING_SPOTS,
+  isInsideCityAlley,
+  isInsideUndergroundZone,
+  isUnderCityFlyover,
   MID_HIGHWAY_RADIUS,
   OUTER_BUILDINGS,
   OUTER_HIGHWAY_RADIUS,
   PERIMETER_HIGHWAY_RADIUS,
   PLAYABLE_RADIUS,
+  PRISON_COMPOUND,
+  ROOFTOP_ELEVATOR_SPECS,
   resolveCircleAabbCollision,
   resolveCircleAabbCollisionGrid,
   resolveCircleBounds,
   shortestAngleDelta,
   STATIC_COLLIDER_GRID,
   STATIC_COLLIDERS,
+  UNDERGROUND_ZONES,
   WEAPON_SHOP_ITEMS,
   type PurePlayerStats,
+  type RooftopElevatorSpec,
 } from './worldData';
 import {
   CENTRAL_PARK_ZONE,
@@ -177,6 +222,8 @@ interface VehicleEntity {
   visualSteerAngle?: number;
   prevX?: number;
   prevZ?: number;
+  withdrawing?: boolean;
+  withdrawTimer?: number;
 }
 
 interface EnemyEntity {
@@ -205,6 +252,8 @@ interface EnemyEntity {
   punchSide: number;
   searchAngle: number;
   isMissionTarget?: boolean;
+  withdrawing?: boolean;
+  withdrawTimer?: number;
 }
 
 interface CivilianEntity {
@@ -222,6 +271,9 @@ interface CivilianEntity {
   fleeTimer: number;
   witnessTimer: number;
   witnessReported: boolean;
+  witnessCrimeX?: number;
+  witnessCrimeY?: number;
+  witnessCrimeZ?: number;
   hp: number;
   koTimer: number;
   koSeed: number;
@@ -391,10 +443,36 @@ export class SuryaEngine {
   private vikramRig!: HumanoidRig;
   private vaultProp!: THREE.Group;
 
-  // Progressive Police System
+  // Progressive Police, Stealth, Arrest & Prison System
   private policeState: ProgressivePoliceState = createInitialPoliceState();
   private lastEnemyCombatAt = -999;
   private roadblockProps: { group: THREE.Group; x: number; z: number }[] = [];
+  private prisonGateProp: {
+    group: THREE.Group;
+    gateLeaf: THREE.Group;
+    beaconMat: THREE.MeshStandardMaterial;
+  } | null = null;
+  private prisonGateOpenRatio = 0;
+  private stealthStatus: StealthStatusSnapshot = {
+    concealed: false,
+    reason: null,
+    detectionMult: 1,
+    disguised: false,
+    vehicleSwapped: false,
+  };
+  private arrestStage: ArrestStage = 'none';
+  private arrestProgress = 0;
+  private arrestHoldTimer = 0;
+  private surrendering = false;
+  private prisonState: PrisonStatusSnapshot = {
+    detained: false,
+    facilityName: PRISON_COMPOUND.name,
+    sentenceRemainingSec: 0,
+    bailCost: 0,
+    gateUnlocked: false,
+    weaponsConfiscated: false,
+  };
+  private confiscatedWeapons: WeaponId[] = [];
 
   // Juice / timing
   private hitstopTimer = 0;
@@ -476,6 +554,16 @@ export class SuryaEngine {
   private beaconTargetIsAirborne = false;
   private venues: VenueRuntimeEntity[] = [];
   private openDoorIds = new Set<string>();
+  private interactionState: InteractionSystemState = createInitialInteractionState();
+  private worldInteractables: WorldInteractable[] = [];
+  private elevatorRuntimes: {
+    spec: RooftopElevatorSpec;
+    cabinGroup: THREE.Group;
+    currentY: number;
+    atTop: boolean;
+  }[] = [];
+  private currentOutfitIndex = 0;
+  private valetDeliveryCount = 0;
   private vehicles: VehicleEntity[] = [];
   private enemies: EnemyEntity[] = [];
   private civilians: CivilianEntity[] = [];
@@ -488,6 +576,7 @@ export class SuryaEngine {
   private raycastCoreObstacles: THREE.Object3D[] = [];
   private raycastObstacles: THREE.Object3D[] = [];
   private cameraRaycaster = new THREE.Raycaster();
+  private resizeObserver: ResizeObserver | null = null;
 
   constructor(
     container: HTMLElement,
@@ -1038,6 +1127,21 @@ export class SuryaEngine {
       });
     }
 
+    // Covered Underground Tunnels, Sub-Parking Bays, Hiding Alcoves & Kala Pani Prison Gate
+    for (const ug of UNDERGROUND_ZONES) {
+      const ugMesh = createUndergroundTunnelProp(ug);
+      this.scene.add(ugMesh);
+      this.raycastCoreObstacles.push(ugMesh);
+    }
+    for (const spot of HIDING_SPOTS) {
+      this.scene.add(createHidingCoverProp(spot));
+    }
+    this.prisonGateProp = createPrisonGateProp();
+    this.prisonGateProp.group.position.set(PRISON_COMPOUND.gateX, 0, PRISON_COMPOUND.gateZ);
+    this.scene.add(this.prisonGateProp.group);
+
+    this.buildPhase7Interactables();
+
     // Stream outer 2 km x 2 km district buildings by 160m spatial chunks + 1-draw-call skyline LOD
     this.worldStreamer = new WorldStreamer(
       this.scene,
@@ -1506,18 +1610,32 @@ export class SuryaEngine {
     this.clearDynamicEntities();
 
     this.openDoorIds.clear();
+    this.interactionState = createInitialInteractionState();
+    this.currentOutfitIndex = 0;
+    this.valetDeliveryCount = 0;
+    for (const elev of this.elevatorRuntimes) {
+      elev.currentY = elev.spec.groundY;
+      elev.atTop = false;
+      elev.cabinGroup.position.y = elev.spec.groundY;
+    }
     for (const vr of this.venues) {
       vr.openRatio = 0;
       vr.targetOpen = 0;
       vr.instance.doorPivot.rotation.y = 0;
+      if (vr.instance.showerSprayGroup) vr.instance.showerSprayGroup.visible = false;
+      if (vr.instance.wardrobeLeftDoor) vr.instance.wardrobeLeftDoor.rotation.y = 0;
+      if (vr.instance.wardrobeRightDoor) vr.instance.wardrobeRightDoor.rotation.y = 0;
+      if (vr.instance.benchBarGroup) vr.instance.benchBarGroup.position.y = 1.18;
+      if (vr.instance.cableBarGroup) vr.instance.cableBarGroup.position.y = 2.1;
+      if (vr.instance.cableStackGroup) vr.instance.cableStackGroup.position.y = 0.65;
     }
 
     this.px = 0;
     this.py = 0;
     this.pz = 14;
     this.pvx = 0;
-    this.pvy = 0;
     this.pvz = 0;
+    this.pvy = 0;
     this.pHeading = Math.PI;
     this.pGrounded = true;
     this.crouching = false;
@@ -1541,7 +1659,9 @@ export class SuryaEngine {
     this.muzzleFlashTimer = 0;
     this.cameraMode = 'third_person';
     this.input?.clearHeldInputs();
+    applyPlayerOutfit(this.playerRig, PLAYER_OUTFITS[0]);
     setPlayerRigWeapon(this.playerRig, this.activeWeapon);
+    setRigInteractionProp(this.playerRig, 'none', this.activeWeapon);
     this.playerRig.muzzleFlash.visible = false;
     this.playerRig.root.visible = true;
     this.playerRig.headPivot.visible = true;
@@ -1585,9 +1705,35 @@ export class SuryaEngine {
     this.kiranRig.root.visible = true;
     this.vikramRig.root.visible = false;
 
-    // Progressive Police reset
+    // Progressive Police, Stealth, Arrest & Prison reset
     this.policeState = createInitialPoliceState();
     this.lastEnemyCombatAt = -999;
+    this.prisonGateOpenRatio = 0;
+    if (this.prisonGateProp) {
+      this.prisonGateProp.gateLeaf.position.x = 0;
+      this.prisonGateProp.beaconMat.color.setHex(0xf97316);
+      this.prisonGateProp.beaconMat.emissive.setHex(0xea580c);
+    }
+    this.stealthStatus = {
+      concealed: false,
+      reason: null,
+      detectionMult: 1,
+      disguised: false,
+      vehicleSwapped: false,
+    };
+    this.arrestStage = 'none';
+    this.arrestProgress = 0;
+    this.arrestHoldTimer = 0;
+    this.surrendering = false;
+    this.prisonState = {
+      detained: false,
+      facilityName: PRISON_COMPOUND.name,
+      sentenceRemainingSec: 0,
+      bailCost: 0,
+      gateUnlocked: false,
+      weaponsConfiscated: false,
+    };
+    this.confiscatedWeapons = [];
 
     // Hero parked vehicles in Chakra Plaza + outer Civic/Airport/Harbour/Park hubs
     this.spawnVehicle('v1', 'Surya Auto-Hover', 'rickshaw', 4.4, 8.2, Math.PI * 0.88);
@@ -2240,6 +2386,378 @@ export class SuryaEngine {
     this.emitHud();
   }
 
+  public triggerSurrenderAction(): void {
+    if (
+      this.phase !== 'playing' ||
+      this.policeState.stars <= 0 ||
+      this.prisonState.detained ||
+      this.arrestStage === 'busted'
+    ) {
+      return;
+    }
+    this.surrendering = true;
+    this.crouching = false;
+    this.sprinting = false;
+    this.input.setVirtualFire(false);
+    this.showToast('Hands Up · Surrendering to Surya Police');
+    this.emitHud();
+  }
+
+  public payPrisonBailAction(): void {
+    if (!this.prisonState.detained || this.prisonState.gateUnlocked) return;
+    const cost = this.prisonState.bailCost;
+    if (this.credits < cost) {
+      this.showToast(`Need ₹${cost} to Pay Bail`);
+      this.emitHud();
+      return;
+    }
+    this.credits -= cost;
+    this.prisonState = {
+      ...this.prisonState,
+      sentenceRemainingSec: 0,
+      gateUnlocked: true,
+    };
+    this.unlockPrisonGate();
+    this.restoreConfiscatedWeapons();
+    this.audio.playPurchase();
+    this.spawnBurst(this.px, this.py + 1.3, this.pz, 12, 0x10b981, 4.2);
+    this.showToast(`Bail Paid (₹${cost}) · Gate Unlocked & Gear Returned`);
+    this.emitHud();
+  }
+
+  private restoreConfiscatedWeapons(): void {
+    if (this.confiscatedWeapons.length > 0) {
+      for (const w of this.confiscatedWeapons) {
+        if (!this.unlockedWeapons.includes(w)) {
+          this.unlockedWeapons.push(w);
+        }
+      }
+      this.confiscatedWeapons = [];
+      if (this.activeWeapon === 'fists') {
+        const best = (['rifle', 'shotgun', 'pistol'] as WeaponId[]).find((w) =>
+          this.unlockedWeapons.includes(w),
+        );
+        if (best) {
+          this.activeWeapon = best;
+          setPlayerRigWeapon(this.playerRig, best);
+        }
+      }
+    }
+    this.prisonState = {
+      ...this.prisonState,
+      weaponsConfiscated: false,
+    };
+  }
+
+  private unlockPrisonGate(): void {
+    this.prisonState = {
+      ...this.prisonState,
+      gateUnlocked: true,
+    };
+    this.openDoorIds.add('civic_prison_gate');
+    if (this.prisonGateProp) {
+      this.prisonGateProp.beaconMat.color.setHex(0x10b981);
+      this.prisonGateProp.beaconMat.emissive.setHex(0x059669);
+    }
+    this.audio.playDoor();
+  }
+
+  private lockPrisonGate(): void {
+    this.prisonState = {
+      ...this.prisonState,
+      gateUnlocked: false,
+    };
+    this.openDoorIds.delete('civic_prison_gate');
+    if (this.prisonGateProp) {
+      this.prisonGateProp.beaconMat.color.setHex(0xf97316);
+      this.prisonGateProp.beaconMat.emissive.setHex(0xea580c);
+    }
+  }
+
+  private bookPlayerIntoPrison(): void {
+    if (this.activeVehicle) {
+      this.toggleVehicleBoarding();
+    }
+    this.interactionState = createInitialInteractionState();
+    setRigInteractionProp(this.playerRig, 'none', this.activeWeapon);
+    this.playerRig.pelvisGroup.rotation.set(0, 0, 0);
+    this.playerRig.pelvisGroup.position.y = 0.91;
+
+    const confiscated = this.unlockedWeapons.filter((w) => w !== 'fists');
+    for (const w of confiscated) {
+      if (!this.confiscatedWeapons.includes(w)) {
+        this.confiscatedWeapons.push(w);
+      }
+    }
+    this.unlockedWeapons = ['fists'];
+    this.activeWeapon = 'fists';
+    setPlayerRigWeapon(this.playerRig, 'fists');
+
+    const stars = Math.max(1, this.policeState.stars);
+    const bailCost = computeArrestBailCost(stars);
+    const sentenceSec = computePrisonSentenceSec(stars);
+
+    this.prisonState = {
+      detained: true,
+      facilityName: PRISON_COMPOUND.name,
+      sentenceRemainingSec: sentenceSec,
+      bailCost,
+      gateUnlocked: false,
+      weaponsConfiscated: this.confiscatedWeapons.length > 0,
+    };
+    this.lockPrisonGate();
+
+    this.arrestStage = 'none';
+    this.arrestProgress = 0;
+    this.arrestHoldTimer = 0;
+    this.surrendering = false;
+
+    this.policeState = createInitialPoliceState();
+    this.clearPolicePursuit();
+
+    this.px = PRISON_COMPOUND.yardSpawnX;
+    this.pz = PRISON_COMPOUND.yardSpawnZ;
+    this.py = 0;
+    this.pvx = 0;
+    this.pvy = 0;
+    this.pvz = 0;
+    this.pHeading = 0;
+    this.pGrounded = true;
+    this.crouching = false;
+    this.sprinting = false;
+    this.rollTimer = 0;
+    this.hp = Math.max(this.hp, Math.round(this.maxHp * 0.65));
+    this.stamina = this.maxStamina;
+    this.shield = Math.max(this.shield, Math.round(this.maxShield * 0.5));
+    this.input.clearHeldInputs();
+
+    this.playerRig.root.visible = true;
+    this.playerRig.root.position.set(this.px, this.py, this.pz);
+    this.playerRig.root.rotation.y = this.pHeading;
+    this.camTarget.set(this.px, this.py + 1.7, this.pz);
+    this.camCurrentPos.set(this.px, this.py + 4.2, this.pz + 6.5);
+    this.audio.playDoor();
+    this.showToast(`Booked into Kala Pani Correctional · Sentence ${sentenceSec}s or Bail ₹${bailCost}`);
+    this.emitHud();
+  }
+
+  private releaseFromPrison(escapedEarly: boolean): void {
+    this.prisonState = {
+      ...this.prisonState,
+      detained: false,
+      sentenceRemainingSec: 0,
+    };
+    if (!escapedEarly) {
+      this.restoreConfiscatedWeapons();
+      this.audio.playPickup(2);
+      this.showToast('Released from Kala Pani · Gear Restored');
+    } else {
+      let nextPolice = registerCrimeOffense(
+        this.policeState,
+        'severe',
+        this.px,
+        this.py,
+        this.pz,
+        true,
+      );
+      if (nextPolice.stars < 2) {
+        nextPolice = { ...nextPolice, heat: Math.max(36, nextPolice.heat), stars: 2, stage: 'pursuit' };
+      }
+      this.policeState = nextPolice;
+      this.managePoliceDispatch();
+      this.audio.playAlert();
+      this.showToast('PRISON BREAK! Surya Police Alerted — Hide or Lose Sight!');
+    }
+    this.emitHud();
+  }
+
+  private beginPoliceWithdrawal(): void {
+    let anyMarked = false;
+    for (const v of this.vehicles) {
+      if (v.isPolice && !v.occupiedByPlayer && !v.withdrawing) {
+        v.withdrawing = true;
+        v.withdrawTimer = 11;
+        v.isRoadblock = false;
+        anyMarked = true;
+      }
+    }
+    for (const e of this.enemies) {
+      if (e.kind === 'police' && e.state !== 'ko' && !e.withdrawing) {
+        e.withdrawing = true;
+        e.withdrawTimer = 9;
+        e.state = 'patrol';
+        anyMarked = true;
+      }
+    }
+    if (this.roadblockProps.length > 0) {
+      for (const rb of this.roadblockProps) {
+        this.scene.remove(rb.group);
+      }
+      this.roadblockProps = [];
+      this.rebuildDynamicColliders();
+    }
+    if (anyMarked) {
+      this.emitHud();
+    }
+  }
+
+  private computeCurrentStealthStatus() {
+    const insideBuilding = !this.activeVehicle && getVenueAtPosition(this.px, this.pz) !== null;
+    const inUgZone = isInsideUndergroundZone(this.px, this.py, this.pz) !== null;
+    const underFlyover = isUnderCityFlyover(this.px, this.py, this.pz);
+    const inUndergroundArea = inUgZone || underFlyover;
+    const inHidingSpot = findNearbyHidingSpot(this.px, this.py, this.pz) !== null;
+    const inAlley = !this.activeVehicle && isInsideCityAlley(this.px, this.pz, STATIC_COLLIDER_GRID);
+    const onRooftop =
+      this.py >= 8.0 && (!this.activeVehicle || this.activeVehicle.phys.flightMode === 'ground');
+    const discreetParking = Boolean(
+      this.activeVehicle &&
+        this.activeVehicle.phys.flightMode === 'ground' &&
+        Math.abs(this.activeVehicle.phys.speed) < 2.5 &&
+        (inUndergroundArea || inHidingSpot || isInsideCityAlley(this.px, this.pz, STATIC_COLLIDER_GRID)),
+    );
+
+    const evaluated = evaluatePlayerStealth({
+      insideBuilding,
+      inUndergroundArea,
+      inHidingSpot,
+      inAlley,
+      onRooftop,
+      discreetParking,
+      isCrouching: this.crouching && !this.activeVehicle,
+      vehicleSwapped: this.policeState.vehicleSwapUsed,
+      outfitDisguised: this.policeState.disguiseUsed,
+    });
+    this.stealthStatus = {
+      concealed: evaluated.concealed,
+      reason: evaluated.reason,
+      detectionMult: evaluated.detectionMult,
+      disguised: evaluated.disguised,
+      vehicleSwapped: evaluated.vehicleSwapped,
+    };
+    return evaluated;
+  }
+
+  private updateArrestAndPrison(dt: number): void {
+    if (this.prisonState.detained) {
+      if (this.prisonState.sentenceRemainingSec > 0) {
+        const nextSec = Math.max(0, this.prisonState.sentenceRemainingSec - dt);
+        this.prisonState = {
+          ...this.prisonState,
+          sentenceRemainingSec: nextSec,
+        };
+        if (nextSec <= 0 && !this.prisonState.gateUnlocked) {
+          this.unlockPrisonGate();
+          this.restoreConfiscatedWeapons();
+          this.audio.playPickup(2);
+          this.showToast('Sentence Complete · Walk Out South Gate');
+        }
+      }
+      const outsideCompound =
+        Math.abs(this.px - PRISON_COMPOUND.x) > PRISON_COMPOUND.w * 0.5 + 1.5 ||
+        Math.abs(this.pz - PRISON_COMPOUND.z) > PRISON_COMPOUND.d * 0.5 + 1.5;
+      if (outsideCompound) {
+        this.releaseFromPrison(this.prisonState.sentenceRemainingSec > 0);
+      }
+      return;
+    }
+
+    if (this.arrestStage === 'busted') {
+      this.arrestHoldTimer -= dt;
+      if (this.arrestHoldTimer <= 0) {
+        this.bookPlayerIntoPrison();
+      }
+      return;
+    }
+
+    if (this.policeState.stars <= 0) {
+      this.arrestStage = 'none';
+      this.arrestProgress = 0;
+      this.surrendering = false;
+      return;
+    }
+
+    let nearestOfficerDist = Infinity;
+    let officerHasLos = false;
+
+    for (const e of this.enemies) {
+      if (e.kind !== 'police' || e.state === 'ko' || e.withdrawing) continue;
+      const d = distance3D(e.x, e.y, e.z, this.px, this.py, this.pz);
+      if (d < nearestOfficerDist) {
+        const sees =
+          d <= 28 &&
+          hasLineOfSight2DGrid(
+            e.x,
+            e.z,
+            this.px,
+            this.pz,
+            STATIC_COLLIDER_GRID,
+            this.dynamicColliders,
+            e.y + 1.6,
+            this.py + 1.5,
+          );
+        if (sees || d < 8) {
+          nearestOfficerDist = d;
+          officerHasLos = sees;
+        }
+      }
+    }
+
+    for (const v of this.vehicles) {
+      if (!v.isPolice || v.isPoliceAir || v.occupiedByPlayer || v.phys.wrecked || v.withdrawing) continue;
+      const d = distance3D(v.phys.x, v.phys.y, v.phys.z, this.px, this.py, this.pz);
+      if (d < nearestOfficerDist) {
+        const sees =
+          d <= 28 &&
+          hasLineOfSight2DGrid(
+            v.phys.x,
+            v.phys.z,
+            this.px,
+            this.pz,
+            STATIC_COLLIDER_GRID,
+            this.dynamicColliders,
+            v.phys.y + 1.4,
+            this.py + 1.4,
+          );
+        if (sees) {
+          nearestOfficerDist = d;
+          officerHasLos = true;
+        }
+      }
+    }
+
+    const playerSpeed = this.activeVehicle
+      ? Math.abs(this.activeVehicle.phys.speed)
+      : Math.hypot(this.pvx, this.pvz);
+
+    if (this.surrendering && (playerSpeed > 5.0 || this.input.isMouseFiring || this.input.virtualFire)) {
+      this.surrendering = false;
+      this.showToast('Resisted Arrest!');
+    }
+
+    const stepRes = stepArrestProgress(this.arrestProgress, dt, {
+      policeStars: this.policeState.stars,
+      nearestOfficerDist,
+      officerHasLos,
+      playerSpeed,
+      playerHp: this.hp,
+      maxHp: this.maxHp,
+      inVehicle: Boolean(this.activeVehicle),
+      surrendering: this.surrendering,
+    });
+    this.arrestProgress = stepRes.progress;
+    this.arrestStage = stepRes.stage;
+
+    if (stepRes.busted) {
+      this.arrestHoldTimer = 1.35;
+      this.interactionState = createInitialInteractionState();
+      this.input.clearHeldInputs();
+      this.audio.playAlert();
+      this.showToast('BUSTED · Hands Up! Apprehended by Surya Police');
+      this.emitHud();
+    }
+  }
+
   public setTouchAimMode(active: boolean): void {
     this.input?.setTouchAimMode(active);
   }
@@ -2252,6 +2770,11 @@ export class SuryaEngine {
     this.input?.setVirtualFire(active);
   }
 
+  public setVirtualAim(active: boolean): void {
+    this.input?.setVirtualAim(active);
+    this.emitHud();
+  }
+
   public addTouchLookDelta(dx: number, dy: number): void {
     if (this.phase !== 'playing' || this.activeVenue || this.externalModalOpen) return;
     this.input?.addLookDelta(dx, dy);
@@ -2259,6 +2782,13 @@ export class SuryaEngine {
 
   public triggerVirtualJump(): void {
     if (this.phase !== 'playing' || this.activeVenue || this.externalModalOpen) return;
+    if (this.interactionState.active) {
+      if (this.interactionState.active.target.cancellable) {
+        this.interactionState = requestCancelActiveInteraction(this.interactionState);
+        this.emitHud();
+      }
+      return;
+    }
     if (!this.activeVehicle) {
       this.jumpBufferTimer = 0.12;
       this.crouching = false;
@@ -2266,14 +2796,14 @@ export class SuryaEngine {
   }
 
   public triggerVirtualRoll(): void {
-    if (this.phase !== 'playing' || this.activeVenue || this.externalModalOpen) return;
+    if (this.phase !== 'playing' || this.activeVenue || this.externalModalOpen || this.interactionState.active) return;
     if (!this.activeVehicle) {
       this.input.justPressed.add('AltLeft');
     }
   }
 
   public triggerVirtualCrouch(): void {
-    if (this.phase !== 'playing' || this.activeVenue || this.externalModalOpen) return;
+    if (this.phase !== 'playing' || this.activeVenue || this.externalModalOpen || this.interactionState.active) return;
     if (!this.activeVehicle) {
       this.crouching = !this.crouching;
       this.emitHud();
@@ -2289,11 +2819,399 @@ export class SuryaEngine {
     this.input?.setVirtualVehicleControls(opts);
   }
 
+  private getAllInteractables(): WorldInteractable[] {
+    const all: WorldInteractable[] = [...this.worldInteractables];
+    for (let i = 0; i < this.venues.length; i++) {
+      const items = this.venues[i].instance.venueInteractables;
+      for (let j = 0; j < items.length; j++) {
+        all.push(items[j]);
+      }
+    }
+    return all;
+  }
+
+  private buildPhase7Interactables(): void {
+    this.worldInteractables = [];
+    this.elevatorRuntimes = [];
+
+    const addStationProp = (
+      id: string,
+      kind: WorldInteractable['kind'],
+      label: string,
+      mesh: THREE.Group,
+      x: number,
+      z: number,
+      rotY: number,
+      opts?: Partial<WorldInteractable>,
+    ) => {
+      const gy = groundHeightAt(x, z);
+      mesh.position.set(x, gy, z);
+      mesh.rotation.y = rotY;
+      this.scene.add(mesh);
+      const fx = Math.sin(rotY);
+      const fz = Math.cos(rotY);
+      const isSeat = kind === 'sit_bench' || kind === 'sit_chair';
+      const standX = x + fx * (isSeat ? 1.05 : 1.15);
+      const standZ = z + fz * (isSeat ? 1.05 : 1.15);
+      this.worldInteractables.push({
+        id,
+        kind,
+        label,
+        standX,
+        standY: gy,
+        standZ,
+        poseX: isSeat ? x + fx * 0.08 : undefined,
+        poseY: isSeat ? gy : undefined,
+        poseZ: isSeat ? z + fz * 0.08 : undefined,
+        targetX: isSeat ? x + fx * 3.0 : x,
+        targetZ: isSeat ? z + fz * 3.0 : z,
+        facingYaw: isSeat ? rotY : yawTowardPoint(standX, standZ, x, z),
+        detectRadius: opts?.detectRadius ?? 2.4,
+        durationSec: opts?.durationSec ?? 3.0,
+        cancellable: opts?.cancellable ?? isSeat,
+        ...opts,
+      });
+    };
+
+    // 1. Working Rooftop Sky-Elevators (Surya Corp, Vikram Tower, Prana Hospital, Vayu ATC)
+    for (const spec of ROOFTOP_ELEVATOR_SPECS) {
+      const { group, cabinGroup } = createRooftopElevatorProp(spec);
+      this.scene.add(group);
+      this.elevatorRuntimes.push({
+        spec,
+        cabinGroup,
+        currentY: spec.groundY,
+        atTop: false,
+      });
+      const groundStandZ = spec.shaftZ + spec.doorDirZ * 2.05;
+      const roofExitZ = spec.shaftZ - spec.doorDirZ * 2.3;
+      const dur = Math.max(2.6, Number((spec.roofY * 0.085).toFixed(1)));
+      this.worldInteractables.push(
+        {
+          id: `${spec.id}_up`,
+          kind: 'elevator',
+          label: `Ride ${spec.label} to Roof (+${Math.round(spec.roofY)}m)`,
+          standX: spec.shaftX,
+          standY: spec.groundY,
+          standZ: groundStandZ,
+          poseX: spec.shaftX,
+          poseY: spec.groundY,
+          poseZ: spec.shaftZ,
+          exitX: spec.shaftX,
+          exitY: spec.roofY,
+          exitZ: roofExitZ,
+          targetX: spec.shaftX,
+          targetZ: spec.shaftZ,
+          facingYaw: yawTowardPoint(spec.shaftX, groundStandZ, spec.shaftX, spec.shaftZ),
+          detectRadius: 2.8,
+          durationSec: dur,
+          cancellable: false,
+          elevatorId: spec.id,
+          elevatorTargetFloor: 'top',
+        },
+        {
+          id: `${spec.id}_down`,
+          kind: 'elevator',
+          label: `Ride ${spec.label} to Ground`,
+          standX: spec.shaftX,
+          standY: spec.roofY,
+          standZ: roofExitZ,
+          poseX: spec.shaftX,
+          poseY: spec.roofY,
+          poseZ: spec.shaftZ,
+          exitX: spec.shaftX,
+          exitY: spec.groundY,
+          exitZ: groundStandZ,
+          targetX: spec.shaftX,
+          targetZ: spec.shaftZ,
+          facingYaw: yawTowardPoint(spec.shaftX, roofExitZ, spec.shaftX, spec.shaftZ),
+          detectRadius: 2.8,
+          durationSec: dur,
+          cancellable: false,
+          elevatorId: spec.id,
+          elevatorTargetFloor: 'bottom',
+        },
+      );
+    }
+
+    // 2. ATMs across Plaza & Outer Districts
+    const atmCoords: [string, number, number, number][] = [
+      ['atm_plaza_nw', -17.2, -18.2, 0],
+      ['atm_plaza_ne', 17.2, -18.2, 0],
+      ['atm_downtown', -16, -77, 0],
+      ['atm_mall', -48, -554, 0],
+    ];
+    for (const [id, x, z, rot] of atmCoords) {
+      addStationProp(id, 'atm', 'Use Cyber-ATM (+₹125 Cash)', createAtmKioskProp(), x, z, rot, {
+        durationSec: 2.6,
+      });
+    }
+
+    // 3. Vending Machines
+    const vendCoords: [string, number, number, number][] = [
+      ['vend_safehouse', 17.2, 18.2, Math.PI],
+      ['vend_dhaba', -17.2, 18.2, Math.PI],
+      ['vend_airport', 362, -264, 0],
+      ['vend_park', -422, -342, 0],
+    ];
+    for (const [id, x, z, rot] of vendCoords) {
+      addStationProp(
+        id,
+        'vending_machine',
+        'Buy Cold Bio-Nimbu Drink (₹25 · +15 HP/+25 STA)',
+        createVendingMachineProp(),
+        x,
+        z,
+        rot,
+        { durationSec: 3.2, costCredits: 25 },
+      );
+    }
+
+    // 4. Street Payphones (Kiran Intel / Valet Vehicle Delivery)
+    const phoneCoords: [string, number, number, number][] = [
+      ['phone_plaza_sw', -14.5, 16.5, Math.PI / 2],
+      ['phone_plaza_ne', 14.5, -16.5, -Math.PI / 2],
+      ['phone_park_akhada', -312, -402, -Math.PI / 2],
+    ];
+    for (const [id, x, z, rot] of phoneCoords) {
+      addStationProp(
+        id,
+        'telephone',
+        'Use Payphone (Call Kiran / Valet Vehicle)',
+        createPayphoneProp(),
+        x,
+        z,
+        rot,
+        { durationSec: 3.2 },
+      );
+    }
+
+    // 5. Park, Plaza & Ganga Ghat Benches (Sitting)
+    const benchCoords: [string, number, number, number][] = [
+      ['bench_plaza_nw', -10.2, -13.5, 0],
+      ['bench_plaza_ne', 10.2, -13.5, 0],
+      ['bench_plaza_sw', -10.2, 13.5, Math.PI],
+      ['bench_plaza_se', 10.2, 13.5, Math.PI],
+      ['bench_ganga_n', 63.5, -14, Math.PI / 2],
+      ['bench_ganga_s', 63.5, 14, Math.PI / 2],
+      ['bench_park_n', -430, -372, Math.PI],
+      ['bench_park_w', -468, -410, -Math.PI / 2],
+    ];
+    for (const [id, x, z, rot] of benchCoords) {
+      addStationProp(id, 'sit_bench', 'Sit on Bench', createParkBenchProp(), x, z, rot, {
+        durationSec: 12,
+        cancellable: true,
+      });
+    }
+
+    // 6. Sangam Waterfront Beach Chairs
+    const chairCoords: [string, number, number, number][] = [
+      ['beach_chair_1', 145.6, -34, Math.PI / 2],
+      ['beach_chair_2', 145.6, 14, Math.PI / 2],
+      ['beach_chair_3', 145.6, 60, Math.PI / 2],
+    ];
+    for (const [id, x, z, rot] of chairCoords) {
+      addStationProp(id, 'sit_chair', 'Relax on Beach Lounger', createBeachChairProp(), x, z, rot, {
+        durationSec: 12,
+        cancellable: true,
+      });
+    }
+
+    // 7. Roadside Chai-Tapri Stalls & Park Cafe Food Counters
+    const chaiStalls: [string, string, number, number, number, string, number][] = [
+      ['chai_stall_nw', 'Order Roadside Masala Chai (₹40)', -11.5, -21, 0.4, 'masala_chai', 40],
+      ['chai_stall_se', 'Order Hot Street Samosas (₹85)', 11.5, 21, -2.7, 'samosa_platter', 85],
+      ['park_cafe_counter', 'Eat at Park Cafe Counter (₹85)', -430, -327, 0, 'samosa_platter', 85],
+    ];
+    for (const [id, label, x, z, rot, foodId, costCredits] of chaiStalls) {
+      const standX = x + Math.sin(rot) * 1.25;
+      const standZ = z + Math.cos(rot) * 1.25;
+      this.worldInteractables.push({
+        id,
+        kind: 'food_counter',
+        label,
+        standX,
+        standY: 0,
+        standZ,
+        targetX: x,
+        targetZ: z,
+        facingYaw: yawTowardPoint(standX, standZ, x, z),
+        detectRadius: 2.5,
+        durationSec: 3.1,
+        cancellable: false,
+        foodId,
+        costCredits,
+      });
+    }
+
+    // 8. Open Akhada Outdoor Gym in Central Park (Dumbbells & Barbell)
+    this.worldInteractables.push(
+      {
+        id: 'open_akhada_dumbbells',
+        kind: 'gym_dumbbells',
+        label: 'Open Akhada Dumbbell Curls (₹60)',
+        standX: -324,
+        standY: 0,
+        standZ: -400.5,
+        targetX: -324,
+        targetZ: -402,
+        facingYaw: Math.PI,
+        detectRadius: 2.5,
+        durationSec: 3.6,
+        cancellable: false,
+        costCredits: 60,
+        exerciseId: 'dumbbells_curls',
+      },
+      {
+        id: 'open_akhada_barbell',
+        kind: 'gym_barbell',
+        label: 'Open Akhada Iron Barbell (₹110)',
+        standX: -320,
+        standY: 0,
+        standZ: -400.5,
+        targetX: -320,
+        targetZ: -402,
+        facingYaw: Math.PI,
+        detectRadius: 2.5,
+        durationSec: 3.8,
+        cancellable: false,
+        costCredits: 110,
+        exerciseId: 'barbell_deadlift',
+      },
+    );
+
+    // 9. Fuel Dispensers & Garage Plasma Welders at City Service Stations
+    const fuelPlacements: [string, string, number, number, number][] = [
+      ['fuel_pump_airport', 'Refuel Vehicle at Aero Pump (₹75)', 320, -317.8, Math.PI],
+      ['fuel_pump_north', 'Refuel Vehicle at HP-2099 Pump (₹75)', -24.2, -342, Math.PI / 2],
+      ['fuel_pump_west', 'Refuel Vehicle at Bharat Charge (₹75)', -322, -24.2, 0],
+      ['fuel_pump_south', 'Refuel Vehicle at Surya Petrol (₹75)', -24.2, 332, Math.PI / 2],
+    ];
+    for (const [id, label, x, z, rot] of fuelPlacements) {
+      addStationProp(id, 'fuel_pump', label, createFuelDispenserProp(), x, z, rot, {
+        durationSec: 3.2,
+        costCredits: 75,
+        serviceKind: 'fuel',
+      });
+    }
+
+    const garagePlacements: [string, string, number, number, number][] = [
+      ['garage_weld_north', 'Use Garage Welder & Wrench (₹150)', 27.2, -346, -Math.PI / 2],
+      ['garage_weld_west', 'Use Garage Welder & Wrench (₹150)', -326, 27.2, Math.PI],
+      ['garage_weld_south', 'Use Garage Welder & Wrench (₹150)', -168, 334.8, 0],
+      ['garage_weld_harbour', 'Use Marine Garage Welder (₹150)', 195.2, 668, -Math.PI / 2],
+    ];
+    for (const [id, label, x, z, rot] of garagePlacements) {
+      addStationProp(id, 'garage_equipment', label, createGarageWelderProp(), x, z, rot, {
+        durationSec: 3.4,
+        costCredits: 150,
+        serviceKind: 'garage',
+      });
+    }
+
+    // 10. Kala Pani Correctional Prison Interior Interactables
+    this.worldInteractables.push(
+      {
+        id: 'prison_cot',
+        kind: 'prison_cot',
+        label: 'Rest on Cell Cot (Serve Time & Heal)',
+        standX: PRISON_COMPOUND.x - 8.4,
+        standY: 0,
+        standZ: PRISON_COMPOUND.z + 1.8,
+        poseX: PRISON_COMPOUND.x - 10.1,
+        poseY: 0,
+        poseZ: PRISON_COMPOUND.z + 1.8,
+        targetX: PRISON_COMPOUND.x - 10.1,
+        targetZ: PRISON_COMPOUND.z + 1.8,
+        facingYaw: -Math.PI / 2,
+        detectRadius: 2.6,
+        durationSec: 3.2,
+        cancellable: false,
+      },
+      {
+        id: 'prison_terminal',
+        kind: 'prison_terminal',
+        label: 'Hack Warden Gate Security Terminal',
+        standX: PRISON_COMPOUND.x + 8.5,
+        standY: 0,
+        standZ: PRISON_COMPOUND.z - 2.0,
+        targetX: PRISON_COMPOUND.x + 10.1,
+        targetZ: PRISON_COMPOUND.z - 2.0,
+        facingYaw: Math.PI / 2,
+        detectRadius: 2.6,
+        durationSec: 3.5,
+        cancellable: false,
+      },
+      {
+        id: 'prison_bail',
+        kind: 'prison_bail',
+        label: 'Use Automated Bail & Release Kiosk',
+        standX: PRISON_COMPOUND.x + 8.8,
+        standY: 0,
+        standZ: PRISON_COMPOUND.z + 7.0,
+        targetX: PRISON_COMPOUND.x + 8.8,
+        targetZ: PRISON_COMPOUND.z + 5.5,
+        facingYaw: Math.PI,
+        detectRadius: 2.6,
+        durationSec: 2.2,
+        cancellable: false,
+      },
+      {
+        id: 'prison_locker',
+        kind: 'prison_locker',
+        label: 'Reclaim Gear from Evidence Locker',
+        standX: PRISON_COMPOUND.x - 9.5,
+        standY: 0,
+        standZ: PRISON_COMPOUND.z + 7.0,
+        targetX: PRISON_COMPOUND.x - 9.5,
+        targetZ: PRISON_COMPOUND.z + 5.5,
+        facingYaw: Math.PI,
+        detectRadius: 2.6,
+        durationSec: 2.4,
+        cancellable: false,
+      },
+    );
+  }
+
+  private startPhysicalInteraction(target: WorldInteractable): void {
+    if (target.costCredits && this.credits < target.costCredits) {
+      this.showToast(`Need ₹${target.costCredits} for ${target.label}`);
+      this.emitHud();
+      return;
+    }
+    if (target.exerciseId) {
+      const ex = GYM_EXERCISES.find((e) => e.id === target.exerciseId);
+      if (ex && this.stamina < ex.staminaCost) {
+        this.showToast(`Need ${ex.staminaCost} Stamina to train!`);
+        this.emitHud();
+        return;
+      }
+    }
+    const res = beginInteraction(this.interactionState, target);
+    if (!res.started) return;
+    this.interactionState = res.state;
+    this.crouching = false;
+    this.sprinting = false;
+    this.pvx = 0;
+    this.pvy = 0;
+    this.pvz = 0;
+    this.rollTimer = 0;
+    this.input.clearHeldInputs();
+    this.emitHud();
+  }
+
   public triggerInteractAction(): void {
     if (this.phase !== 'playing') return;
     if (this.activeVenue) {
       this.activeVenue = null;
       this.emitHud();
+      return;
+    }
+    if (this.interactionState.active) {
+      if (this.interactionState.active.target.cancellable) {
+        this.interactionState = requestCancelActiveInteraction(this.interactionState);
+        this.emitHud();
+      }
       return;
     }
     const prompt = this.findNearbyInteractPrompt();
@@ -2329,57 +3247,39 @@ export class SuryaEngine {
     if (prompt.kind === 'door') {
       const vr = this.venues.find((v) => v.instance.def.id === prompt.id);
       if (vr) {
-        vr.targetOpen = vr.targetOpen > 0.5 ? 0 : 1;
-        this.audio.playDoor();
-        this.showToast(
-          vr.targetOpen > 0.5
-            ? `Opened ${vr.instance.def.name} Door`
-            : `Closed ${vr.instance.def.name} Door`,
-        );
-        this.emitHud();
+        const def = vr.instance.def;
+        const sideSign = this.pz >= def.doorCenterZ ? 1 : -1;
+        const standX = def.doorCenterX;
+        const standZ = def.doorCenterZ + sideSign * 1.45;
+        this.startPhysicalInteraction({
+          id: `door_${def.id}`,
+          kind: 'door',
+          label: prompt.label,
+          standX,
+          standY: 0,
+          standZ,
+          targetX: def.doorCenterX,
+          targetZ: def.doorCenterZ,
+          facingYaw: yawTowardPoint(standX, standZ, def.doorCenterX, def.doorCenterZ),
+          detectRadius: 3.4,
+          durationSec: 0.45,
+          cancellable: false,
+          venueId: def.id,
+        });
+      }
+      return;
+    }
+
+    if (prompt.kind === 'interactable') {
+      const target = this.getAllInteractables().find((i) => i.id === prompt.id);
+      if (target) {
+        this.startPhysicalInteraction(target);
       }
       return;
     }
 
     if (prompt.kind === 'service_station') {
-      let targetVehicle = this.activeVehicle;
-      if (!targetVehicle) {
-        let bestDist = 14;
-        for (const v of this.vehicles) {
-          if (v.phys.wrecked) continue;
-          const d = Math.hypot(v.phys.x - this.px, v.phys.z - this.pz);
-          if (d < bestDist) {
-            bestDist = d;
-            targetVehicle = v;
-          }
-        }
-      }
-      if (!targetVehicle) {
-        this.showToast('Park or drive a vehicle into the service bay first!');
-        return;
-      }
-      const isGarage = prompt.serviceKind === 'garage';
-      const cost = isGarage ? 150 : 75;
-      if (this.credits < cost) {
-        this.showToast(`Need ₹${cost} for vehicle service`);
-        return;
-      }
-      this.credits -= cost;
-      const spec = VEHICLE_SPECS[targetVehicle.kind];
-      targetVehicle.phys.hull = spec.maxHull;
-      targetVehicle.phys.boostCharge = 100;
-      targetVehicle.phys.wrecked = false;
-      if (isGarage) {
-        this.shield = Math.min(this.maxShield, this.shield + 35);
-      }
-      this.audio.playPurchase();
-      this.spawnBurst(targetVehicle.phys.x, targetVehicle.phys.y + 1.1, targetVehicle.phys.z, 14, isGarage ? 0x22d3ee : 0xf59e0b, 5);
-      this.showToast(
-        isGarage
-          ? `${targetVehicle.name} Tuned & Repaired (+Shield)`
-          : `${targetVehicle.name} Refueled & Repaired`,
-      );
-      this.emitHud();
+      this.performVehicleService(prompt.serviceKind === 'garage' ? 'garage' : 'fuel');
       return;
     }
 
@@ -2390,6 +3290,56 @@ export class SuryaEngine {
       this.audio.playPurchase();
       this.emitHud();
     }
+  }
+
+  private performVehicleService(kind: 'fuel' | 'garage'): void {
+    let targetVehicle = this.activeVehicle;
+    if (!targetVehicle) {
+      let bestDist = 18;
+      for (const v of this.vehicles) {
+        if (v.phys.wrecked) continue;
+        const d = Math.hypot(v.phys.x - this.px, v.phys.z - this.pz);
+        if (d < bestDist) {
+          bestDist = d;
+          targetVehicle = v;
+        }
+      }
+    }
+    if (!targetVehicle) {
+      this.showToast('Park or drive a vehicle near the service bay first!');
+      this.emitHud();
+      return;
+    }
+    const isGarage = kind === 'garage';
+    const cost = isGarage ? 150 : 75;
+    if (this.credits < cost) {
+      this.showToast(`Need ₹${cost} for vehicle service`);
+      this.emitHud();
+      return;
+    }
+    this.credits -= cost;
+    const spec = VEHICLE_SPECS[targetVehicle.kind];
+    targetVehicle.phys.hull = spec.maxHull;
+    targetVehicle.phys.boostCharge = 100;
+    targetVehicle.phys.wrecked = false;
+    if (isGarage) {
+      this.shield = Math.min(this.maxShield, this.shield + 35);
+    }
+    this.audio.playPurchase();
+    this.spawnBurst(
+      targetVehicle.phys.x,
+      targetVehicle.phys.y + 1.1,
+      targetVehicle.phys.z,
+      14,
+      isGarage ? 0x22d3ee : 0xf59e0b,
+      5,
+    );
+    this.showToast(
+      isGarage
+        ? `${targetVehicle.name} Tuned & Repaired (+Shield)`
+        : `${targetVehicle.name} Refueled & Repaired`,
+    );
+    this.emitHud();
   }
 
   public closeVenue(): void {
@@ -2620,10 +3570,17 @@ export class SuryaEngine {
 
   private bindEvents(): void {
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('orientationchange', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
 
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.handleResize());
+      this.resizeObserver.observe(this.container);
+    }
+
     const canvas = this.renderer.domElement;
+    canvas.style.touchAction = 'none';
     canvas.addEventListener('wheel', this.handleWheel, { passive: true });
     canvas.addEventListener('webglcontextlost', this.handleContextLost);
     canvas.addEventListener('webglcontextrestored', this.handleContextRestored);
@@ -2731,8 +3688,23 @@ export class SuryaEngine {
         swimming: this.inWater,
         rolling: this.rollTimer > 0,
         comboStage: this.meleeCombo.stage,
+        activeInteraction: this.interactionState.active
+          ? {
+              id: this.interactionState.active.target.id,
+              kind: this.interactionState.active.target.kind,
+              phase: this.interactionState.active.phase,
+            }
+          : null,
+        outfitName: PLAYER_OUTFITS[this.currentOutfitIndex].name,
+        interactablesCount: this.getAllInteractables().length,
         policeCars: this.vehicles.filter((v) => v.isPolice).length,
         policeOfficers: this.enemies.filter((e) => e.kind === 'police' && e.state !== 'ko').length,
+        searchIntensity: Number(this.policeState.searchIntensity.toFixed(2)),
+        policeWithdrawing: this.policeState.withdrawing,
+        stealthReason: this.stealthStatus.reason,
+        arrestStage: this.arrestStage,
+        prisonDetained: this.prisonState.detained,
+        prisonGateUnlocked: this.prisonState.gateUnlocked,
       }),
     };
   }
@@ -2753,6 +3725,9 @@ export class SuryaEngine {
     if (this.disposed) return;
     const w = this.container.clientWidth || window.innerWidth;
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2),
+    );
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
@@ -2811,6 +3786,9 @@ export class SuryaEngine {
     if (code === 'KeyV' && !this.activeVenue) this.toggleCameraMode();
     if (code === 'KeyC' && !this.activeVehicle && !this.activeVenue) {
       this.crouching = !this.crouching;
+    }
+    if (code === 'KeyX' && !this.activeVenue) {
+      this.triggerSurrenderAction();
     }
   };
 
@@ -3233,10 +4211,10 @@ export class SuryaEngine {
       this.camPitch = nextLook.pitch;
     }
 
-    if (this.input.justPressed.has('KeyF')) {
+    if (this.input.justPressed.has('KeyF') && !this.interactionState.active && this.arrestStage !== 'busted') {
       this.toggleVehicleBoarding();
     }
-    if (this.input.justPressed.has('KeyG') && this.activeVehicle) {
+    if (this.input.justPressed.has('KeyG') && this.activeVehicle && this.arrestStage !== 'busted') {
       this.triggerFlightToggleAction();
     }
     if (this.input.justPressed.has('KeyH') && this.activeVehicle) {
@@ -3249,16 +4227,24 @@ export class SuryaEngine {
       }
     }
     if (
-      this.input.isMouseFiring ||
-      this.input.virtualFire ||
-      this.input.justPressed.has('KeyJ') ||
-      this.input.keys.has('KeyJ')
+      !this.interactionState.active &&
+      this.arrestStage !== 'busted' &&
+      (this.input.isMouseFiring ||
+        this.input.virtualFire ||
+        this.input.justPressed.has('KeyJ') ||
+        this.input.keys.has('KeyJ'))
     ) {
       this.firePlayerPulse();
     }
-    if (this.input.justPressed.has('Space') && !this.activeVehicle) {
-      this.jumpBufferTimer = 0.12;
-      this.crouching = false;
+    if (this.input.justPressed.has('Space') && !this.activeVehicle && this.arrestStage !== 'busted') {
+      if (this.interactionState.active) {
+        if (this.interactionState.active.target.cancellable) {
+          this.interactionState = requestCancelActiveInteraction(this.interactionState);
+        }
+      } else {
+        this.jumpBufferTimer = 0.12;
+        this.crouching = false;
+      }
     }
 
     if (this.input.keys.has('KeyQ')) {
@@ -3289,10 +4275,15 @@ export class SuryaEngine {
       this.shield = Math.min(this.maxShield, this.shield + dt * 12);
     }
 
-    // Progressive Line-of-Sight Police Simulation
-    const anyPoliceHasVisual = this.checkAnyPoliceVisualContact();
+    // Stealth & Cover Evaluation + Progressive Line-of-Sight Police Simulation
+    const stealthEval = this.computeCurrentStealthStatus();
+    const anyPoliceHasVisual = this.checkAnyPoliceVisualContact(
+      stealthEval.detectionMult,
+      stealthEval.hideAirUnits,
+    );
     const prevStars = this.policeState.stars;
     const prevStage = this.policeState.stage;
+    const prevWithdrawing = this.policeState.withdrawing;
     this.policeState = stepProgressivePoliceState(
       this.policeState,
       dt,
@@ -3301,29 +4292,67 @@ export class SuryaEngine {
       this.pz,
       anyPoliceHasVisual,
       this.crouching,
+      { decayMultiplier: stealthEval.decayMultiplier },
     );
 
     if (prevStars > 0 && this.policeState.stars === 0) {
-      this.clearPolicePursuit();
-      this.showToast('Police Search Called Off · Heat Cleared');
+      this.beginPoliceWithdrawal();
+      this.showToast('Police Search Called Off · Units Withdrawing');
+    } else if (this.policeState.withdrawing && !prevWithdrawing) {
+      this.beginPoliceWithdrawal();
+      this.showToast('Police Lost the Trail · Patrols Pulling Back');
     } else if (prevStage === 'pursuit' && this.policeState.stage === 'searching') {
-      this.showToast('Line of Sight Broken! Leave the Search Zone');
+      this.showToast('Line of Sight Broken! Hide or Leave the Search Zone');
     }
 
     this.managePoliceDispatch();
     this.manageRogueEnforcers();
     this.audio.updatePoliceSiren(
-      this.policeState.stars > 0,
+      this.policeState.stars > 0 && !this.policeState.withdrawing,
       dt,
       this.policeState.stage === 'searching',
     );
 
-    if (this.activeVehicle) {
+    if (this.arrestStage === 'busted') {
+      this.pvx = 0;
+      this.pvz = 0;
+      this.sprinting = false;
+      this.rollTimer = 0;
+      if (!this.activeVehicle) {
+        this.animateHumanoidRig(this.playerRig, {
+          speed: 0,
+          maxSpeed: 9.4,
+          walkCycle: this.walkDist,
+          grounded: true,
+          elapsed: this.elapsed,
+          weapon: 'fists',
+          aimBlend: 0,
+          punchTimer: 0,
+          punchSide: 1,
+          moveLocalX: 0,
+          moveLocalZ: 0,
+          surrendering: true,
+        });
+        this.playerRig.root.position.set(this.px, this.py, this.pz);
+      }
+    } else if (this.activeVehicle) {
       this.updateDriving(dt);
+    } else if (this.interactionState.active) {
+      this.updatePlayerInteraction(dt);
     } else {
+      const idleStep = stepInteraction(
+        this.interactionState,
+        dt,
+        this.px,
+        this.py,
+        this.pz,
+        this.pHeading,
+      );
+      this.interactionState = idleStep.state;
       this.updateOnFoot(dt);
     }
 
+    this.updateArrestAndPrison(dt);
     this.updateTrafficVehicles(dt);
     this.updatePoliceVehicles(dt);
     this.resolveGroundVehicleCollisions();
@@ -3344,12 +4373,13 @@ export class SuryaEngine {
     }
   }
 
-  private checkAnyPoliceVisualContact(): boolean {
-    if (this.policeState.stars <= 0) return false;
-    const maxSight = this.crouching ? 26 : 44;
+  private checkAnyPoliceVisualContact(detectionMult = 1.0, hideAirUnits = false): boolean {
+    if (this.policeState.stars <= 0 || this.prisonState.detained) return false;
+    const maxSight = (this.crouching ? 26 : 44) * detectionMult;
 
     for (const v of this.vehicles) {
-      if (!v.isPolice || v.occupiedByPlayer || v.phys.wrecked) continue;
+      if (!v.isPolice || v.occupiedByPlayer || v.phys.wrecked || v.withdrawing) continue;
+      if (v.isPoliceAir && hideAirUnits) continue;
       const dist = distance3D(v.phys.x, v.phys.y, v.phys.z, this.px, this.py, this.pz);
       if (dist <= maxSight + 8) {
         if (
@@ -3364,12 +4394,14 @@ export class SuryaEngine {
             this.py + 1.4,
           )
         ) {
+          this.policeState.flaggedVehicleId = this.activeVehicle?.id ?? null;
+          this.policeState.flaggedOutfitIndex = this.currentOutfitIndex;
           return true;
         }
       }
     }
     for (const e of this.enemies) {
-      if (e.kind !== 'police' || e.state === 'ko') continue;
+      if (e.kind !== 'police' || e.state === 'ko' || e.withdrawing) continue;
       const dist = distance3D(e.x, e.y, e.z, this.px, this.py, this.pz);
       if (dist <= maxSight) {
         if (
@@ -3384,6 +4416,8 @@ export class SuryaEngine {
             this.py + 1.5,
           )
         ) {
+          this.policeState.flaggedVehicleId = this.activeVehicle?.id ?? null;
+          this.policeState.flaggedOutfitIndex = this.currentOutfitIndex;
           return true;
         }
       }
@@ -3446,7 +4480,7 @@ export class SuryaEngine {
       nearbyCopOrCar,
     );
 
-    // Alert nearby civilians to become witnesses (3.2s reporting timer)
+    // Alert nearby civilians to become witnesses (3.2s reporting timer) with remembered crime coords
     let triggeredWitness = false;
     for (const c of this.civilians) {
       if (c.koTimer > 0 || c.witnessReported) continue;
@@ -3455,6 +4489,9 @@ export class SuryaEngine {
         if (c.witnessTimer <= 0) {
           c.witnessTimer = 3.2;
           c.fleeTimer = 5.0;
+          c.witnessCrimeX = cx;
+          c.witnessCrimeY = cy;
+          c.witnessCrimeZ = cz;
           triggeredWitness = true;
         }
       }
@@ -3475,6 +4512,7 @@ export class SuryaEngine {
   }
 
   private toggleVehicleBoarding(): void {
+    this.surrendering = false;
     if (this.activeVehicle) {
       const v = this.activeVehicle;
       v.occupiedByPlayer = false;
@@ -3510,11 +4548,13 @@ export class SuryaEngine {
     }
 
     if (closest) {
-      const wasOccupiedTraffic = closest.trafficRadius !== undefined || closest.isPolice;
+      const wasPolice = Boolean(closest.isPolice);
+      const wasOccupiedTraffic = closest.trafficRadius !== undefined || wasPolice;
       closest.occupiedByPlayer = true;
       closest.trafficRadius = undefined;
       closest.isPolice = false;
       closest.isPoliceAir = false;
+      closest.withdrawing = false;
       closest.rig.driverGroup.visible = false;
       this.activeVehicle = closest;
       this.crouching = false;
@@ -3526,6 +4566,14 @@ export class SuryaEngine {
       this.audio.playDash();
       if (wasOccupiedTraffic) {
         this.reportCrime('minor', closest.phys.x, closest.phys.y, closest.phys.z, 'Vehicle Hijacked!');
+      } else if (this.policeState.stars > 0 && !this.policeState.hasVisualContact && !wasPolice) {
+        const sw = notifyVehicleOrOutfitSwitch(this.policeState, { newVehicleId: closest.id });
+        this.policeState = sw.next;
+        if (sw.triggered) {
+          this.showToast('Swapped Vehicle Unseen · Police Trail Weakened!');
+        } else {
+          this.showToast(`${closest.name} · [G] Toggle Flight · [V] Cockpit · [LMB] Cannon`);
+        }
       } else {
         this.showToast(`${closest.name} · [G] Toggle Flight · [V] Cockpit · [LMB] Cannon`);
       }
@@ -3534,10 +4582,95 @@ export class SuryaEngine {
   }
 
   private findNearbyInteractPrompt(): PromptContext | null {
-    // Service stations (Fuel & Garages) work both inside a vehicle and on foot
+    if (this.interactionState.active) {
+      if (this.interactionState.active.target.cancellable && this.interactionState.active.phase === 'active') {
+        return {
+          kind: 'interactable',
+          id: this.interactionState.active.target.id,
+          label: 'Stand Up / Exit',
+          interactKind: this.interactionState.active.target.kind,
+        };
+      }
+      return null;
+    }
+
+    if (this.activeVehicle) {
+      for (const st of SERVICE_STATIONS) {
+        const dSt = Math.hypot(this.px - st.x, this.pz - st.z);
+        if (dSt <= st.radius) {
+          return {
+            kind: 'service_station',
+            id: st.id,
+            label:
+              st.kind === 'garage'
+                ? `${st.name} · Tune & Repair (₹150)`
+                : `${st.name} · Refuel & Repair (₹75)`,
+            serviceKind: st.kind,
+          };
+        }
+      }
+      return null;
+    }
+
+    // Kiran Rao contact interaction
+    const dKiran = Math.hypot(this.px - STORY_NPCS.kiran.x, this.pz - STORY_NPCS.kiran.z);
+    if (dKiran <= 3.6 && this.py < 2.5) {
+      return {
+        kind: 'contact',
+        id: 'kiran',
+        label: 'Talk to Kiran Rao',
+      };
+    }
+
+    // Syndicate Vault interaction
+    const m = getMissionByIndex(this.missionIndex);
+    const step = m.steps[this.missionStepIndex];
+    if (step?.action === 'steal_vault_ledger' && this.py < 2.5) {
+      const dVault = Math.hypot(this.px - VAULT_LOCATION.x, this.pz - VAULT_LOCATION.z);
+      if (dVault <= 3.8) {
+        return {
+          kind: 'vault',
+          id: 'syndicate_vault',
+          label: 'Crack Syndicate Courier Vault',
+        };
+      }
+    }
+
+    // Physical World & Venue Interactables (gym, food, bed, chairs, ATM, elevator, shower, wardrobe, etc.)
+    const closestInteractable = findClosestInteractable(
+      this.px,
+      this.py,
+      this.pz,
+      this.getAllInteractables(),
+      this.interactionState.cooldowns,
+    );
+    if (closestInteractable) {
+      return {
+        kind: 'interactable',
+        id: closestInteractable.id,
+        label: closestInteractable.label,
+        interactKind: closestInteractable.kind,
+        costCredits: closestInteractable.costCredits,
+      };
+    }
+
+    for (const vr of this.venues) {
+      const v = vr.instance.def;
+      const doorDist = Math.hypot(this.px - v.doorCenterX, this.pz - v.doorCenterZ);
+      const isOpen = vr.targetOpen > 0.5;
+      if (doorDist <= 3.35 && this.py < 2.5 && (this.interactionState.cooldowns[`door_${v.id}`] ?? 0) <= 0) {
+        return {
+          kind: 'door',
+          id: v.id,
+          label: isOpen ? `Close ${v.name} Door` : `Open ${v.name} Door`,
+          isOpen,
+        };
+      }
+    }
+
     for (const st of SERVICE_STATIONS) {
       const dSt = Math.hypot(this.px - st.x, this.pz - st.z);
-      if (dSt <= st.radius) {
+      if (dSt <= st.radius && this.py < 2.5) {
         return {
           kind: 'service_station',
           id: st.id,
@@ -3549,59 +4682,402 @@ export class SuryaEngine {
         };
       }
     }
-
-    if (this.activeVehicle) return null;
-
-    // Kiran Rao contact interaction
-    const dKiran = Math.hypot(this.px - STORY_NPCS.kiran.x, this.pz - STORY_NPCS.kiran.z);
-    if (dKiran <= 3.6) {
-      return {
-        kind: 'contact',
-        id: 'kiran',
-        label: 'Talk to Kiran Rao',
-      };
-    }
-
-    // Syndicate Vault interaction
-    const m = getMissionByIndex(this.missionIndex);
-    const step = m.steps[this.missionStepIndex];
-    if (step?.action === 'steal_vault_ledger') {
-      const dVault = Math.hypot(this.px - VAULT_LOCATION.x, this.pz - VAULT_LOCATION.z);
-      if (dVault <= 3.8) {
-        return {
-          kind: 'vault',
-          id: 'syndicate_vault',
-          label: 'Crack Syndicate Courier Vault',
-        };
-      }
-    }
-
-    const inside = getVenueAtPosition(this.px, this.pz);
-    if (inside) {
-      const doorDist = Math.hypot(this.px - inside.doorCenterX, this.pz - inside.doorCenterZ);
-      if (doorDist > 1.8) {
-        return {
-          kind: 'venue',
-          id: inside.id,
-          label: inside.interactLabel,
-          venueKind: inside.kind,
-        };
-      }
-    }
-    for (const vr of this.venues) {
-      const v = vr.instance.def;
-      const doorDist = Math.hypot(this.px - v.doorCenterX, this.pz - v.doorCenterZ);
-      const isOpen = vr.targetOpen > 0.5;
-      if (doorDist <= 3.35) {
-        return {
-          kind: 'door',
-          id: v.id,
-          label: isOpen ? `Close ${v.name} Door` : `Open ${v.name} Door`,
-          isOpen,
-        };
-      }
-    }
     return null;
+  }
+
+  private updatePlayerInteraction(dt: number): void {
+    const activeBefore = this.interactionState.active;
+    if (!activeBefore) return;
+
+    // Allow cancelling indefinite sitting / terminal poses via movement input
+    if (activeBefore.target.cancellable && activeBefore.phase === 'active' && activeBefore.elapsedActive > 0.35) {
+      const moveHeld =
+        this.input.keys.has('KeyW') ||
+        this.input.keys.has('KeyS') ||
+        this.input.keys.has('KeyA') ||
+        this.input.keys.has('KeyD') ||
+        this.input.keys.has('ArrowUp') ||
+        this.input.keys.has('ArrowDown') ||
+        Math.hypot(this.input.virtualMoveX, this.input.virtualMoveY) > 0.45;
+      if (moveHeld) {
+        this.interactionState = requestCancelActiveInteraction(this.interactionState);
+      }
+    }
+
+    const res = stepInteraction(
+      this.interactionState,
+      dt,
+      this.px,
+      this.py,
+      this.pz,
+      this.pHeading,
+    );
+    this.interactionState = res.state;
+    this.px = res.px;
+    this.py = res.py;
+    this.pz = res.pz;
+    this.pHeading = res.heading;
+    this.walkDist += res.walkCycleDelta;
+
+    const currentActive = this.interactionState.active;
+    const t = currentActive?.target ?? activeBefore.target;
+
+    // Sync moving elevator cabin + player altitude during active ride
+    if (t.kind === 'elevator' && currentActive?.phase === 'active') {
+      const elev = this.elevatorRuntimes.find((e) => e.spec.id === t.elevatorId);
+      if (elev) {
+        const u = Math.min(1, currentActive.elapsedActive / Math.max(0.4, currentActive.totalDuration));
+        const smooth = u * u * (3 - 2 * u);
+        const startY = t.elevatorTargetFloor === 'top' ? elev.spec.groundY : elev.spec.roofY;
+        const endY = t.elevatorTargetFloor === 'top' ? elev.spec.roofY : elev.spec.groundY;
+        elev.currentY = startY + (endY - startY) * smooth;
+        elev.cabinGroup.position.y = elev.currentY;
+        this.py = elev.currentY;
+      }
+    }
+
+    // Handle procedural animation events (audio + particles + dynamic door swing)
+    for (const ev of res.events) {
+      if (ev === 'rep') this.audio.playPunch(true);
+      else if (ev === 'step') this.audio.playFootstep(true);
+      else if (ev === 'bite' || ev === 'sip') this.audio.playPickup(1);
+      else if (ev === 'weld') {
+        this.audio.playLaser(1.25);
+        this.spawnBurst(
+          this.px + Math.sin(this.pHeading) * 0.9,
+          this.py + 1.15,
+          this.pz + Math.cos(this.pHeading) * 0.9,
+          6,
+          0xfbbf24,
+          4.2,
+        );
+      } else if (ev === 'spray') {
+        this.spawnBurst(this.px, this.py + 2.2, this.pz, 5, 0x7dd3fc, 2.2);
+      } else if (ev === 'key') {
+        this.audio.playFootstep(false);
+      } else if (ev === 'ring') {
+        this.audio.playAlert();
+      } else if (ev === 'door' && t.venueId) {
+        const vr = this.venues.find((v) => v.instance.def.id === t.venueId);
+        if (vr) {
+          vr.targetOpen = vr.targetOpen > 0.5 ? 0 : 1;
+          this.audio.playDoor();
+          this.showToast(
+            vr.targetOpen > 0.5
+              ? `Opened ${vr.instance.def.name} Door`
+              : `Closed ${vr.instance.def.name} Door`,
+          );
+        }
+      } else if (ev === 'chime') {
+        this.audio.playPickup(0);
+      }
+    }
+
+    const activePhase = currentActive?.phase ?? 'exiting';
+    const pose = evaluateInteractionPose(
+      t.kind,
+      activePhase,
+      currentActive?.phaseTimer ?? 0,
+      currentActive?.totalDuration ?? t.durationSec,
+    );
+
+    if (activePhase === 'approaching') {
+      this.animateHumanoidRig(this.playerRig, {
+        speed: res.isMoving ? 3.8 : 0,
+        maxSpeed: 9.4,
+        walkCycle: this.walkDist,
+        grounded: true,
+        elapsed: this.elapsed,
+        weapon: 'fists',
+        aimBlend: 0,
+        punchTimer: 0,
+        punchSide: 1,
+        moveLocalX: 0,
+        moveLocalZ: 1,
+      });
+      setRigInteractionProp(this.playerRig, 'none', this.activeWeapon);
+    } else {
+      const rig = this.playerRig;
+      rig.pelvisGroup.position.y = pose.pelvisY;
+      rig.pelvisGroup.rotation.set(pose.pelvisRotX, pose.pelvisRotY, pose.pelvisRotZ);
+      rig.torsoPivot.rotation.set(pose.torsoRotX, pose.torsoRotY, pose.torsoRotZ);
+      rig.headPivot.rotation.set(pose.headRotX, pose.headRotY, pose.headRotZ);
+      rig.leftArm.rotation.set(...pose.leftArmRot);
+      rig.leftElbow.rotation.set(...pose.leftElbowRot);
+      rig.rightArm.rotation.set(...pose.rightArmRot);
+      rig.rightElbow.rotation.set(...pose.rightElbowRot);
+      rig.leftLeg.rotation.set(...pose.leftLegRot);
+      rig.leftKnee.rotation.set(...pose.leftKneeRot);
+      rig.rightLeg.rotation.set(...pose.rightLegRot);
+      rig.rightKnee.rotation.set(...pose.rightKneeRot);
+      setRigInteractionProp(rig, pose.handProp, this.activeWeapon);
+
+      if (t.venueId) {
+        const vr = this.venues.find((v) => v.instance.def.id === t.venueId);
+        if (vr) {
+          const inst = vr.instance;
+          if (inst.benchBarGroup) {
+            inst.benchBarGroup.position.y = 1.18 + pose.benchBarLift01 * 0.44;
+          }
+          if (inst.cableBarGroup) {
+            inst.cableBarGroup.position.y = 2.1 - pose.cablePull01 * 0.72;
+          }
+          if (inst.cableStackGroup) {
+            inst.cableStackGroup.position.y = 0.65 + pose.cablePull01 * 0.68;
+          }
+          if (inst.treadmillRoller) {
+            inst.treadmillRoller.rotation.x += pose.treadmillBeltPhase * dt * 2.4;
+          }
+          if (inst.wardrobeLeftDoor) {
+            inst.wardrobeLeftDoor.rotation.y = -pose.wardrobeOpen01 * 1.45;
+          }
+          if (inst.wardrobeRightDoor) {
+            inst.wardrobeRightDoor.rotation.y = pose.wardrobeOpen01 * 1.45;
+          }
+          if (inst.showerSprayGroup) {
+            inst.showerSprayGroup.visible = pose.showerSprayActive;
+            inst.showerSprayGroup.rotation.y += dt * 4.5;
+          }
+        }
+      }
+      if (pose.weldSparkActive && Math.random() < 0.25) {
+        this.spawnBurst(
+          this.px + Math.sin(this.pHeading) * 0.85,
+          this.py + 1.1,
+          this.pz + Math.cos(this.pHeading) * 0.85,
+          2,
+          0xfbbf24,
+          3.2,
+        );
+      }
+    }
+
+    this.playerRig.pelvisGroup.scale.set(1, 1, 1);
+    this.playerRig.root.position.set(this.px, this.py, this.pz);
+    this.playerRig.root.rotation.y = this.pHeading;
+
+    if (res.finishedTarget) {
+      // Restore normal player weapon and pelvis transform cleanly on completion or cancel
+      setRigInteractionProp(this.playerRig, 'none', this.activeWeapon);
+      this.playerRig.pelvisGroup.rotation.set(0, 0, 0);
+      this.playerRig.pelvisGroup.position.y = 0.91;
+      for (const vr of this.venues) {
+        if (vr.instance.showerSprayGroup) vr.instance.showerSprayGroup.visible = false;
+        if (vr.instance.wardrobeLeftDoor) vr.instance.wardrobeLeftDoor.rotation.y = 0;
+        if (vr.instance.wardrobeRightDoor) vr.instance.wardrobeRightDoor.rotation.y = 0;
+        if (vr.instance.benchBarGroup) vr.instance.benchBarGroup.position.y = 1.18;
+        if (vr.instance.cableBarGroup) vr.instance.cableBarGroup.position.y = 2.1;
+        if (vr.instance.cableStackGroup) vr.instance.cableStackGroup.position.y = 0.65;
+      }
+      if (!res.wasCancelled) {
+        this.applyInteractionCompletion(res.finishedTarget);
+      } else {
+        this.emitHud();
+      }
+    }
+  }
+
+  private applyInteractionCompletion(target: WorldInteractable): void {
+    switch (target.kind) {
+      case 'gym_dumbbells':
+      case 'gym_barbell':
+      case 'gym_bench_press':
+      case 'gym_treadmill':
+      case 'gym_machine':
+        this.trainGymExercise(target.exerciseId ?? 'dumbbells_curls');
+        break;
+      case 'food_counter':
+      case 'food_kitchen':
+      case 'food_table':
+        this.buyFoodItem(target.foodId ?? 'samosa_platter');
+        break;
+      case 'bed':
+        this.timeOfDayHours = advanceClockHours(this.timeOfDayHours, 8);
+        this.hp = this.maxHp;
+        this.stamina = this.maxStamina;
+        this.hunger = 100;
+        this.shield = this.maxShield;
+        this.policeState = createInitialPoliceState();
+        this.clearPolicePursuit();
+        this.audio.playPickup(3);
+        this.spawnBurst(this.px, this.py + 1.4, this.pz, 14, 0x10b981, 4.2);
+        this.showToast('Slept 8 Hours · Full Energy & Police Heat Cleared');
+        this.emitHud();
+        break;
+      case 'atm':
+        this.credits += 125;
+        this.score += 50;
+        this.audio.playPurchase();
+        this.spawnBurst(this.px, this.py + 1.3, this.pz, 10, 0x34d399, 4.0);
+        this.showToast('Cyber-ATM Withdrawal · +₹125');
+        this.emitHud();
+        break;
+      case 'vending_machine':
+        if (this.credits >= (target.costCredits ?? 25)) {
+          this.credits -= target.costCredits ?? 25;
+          this.hp = Math.min(this.maxHp, this.hp + 15);
+          this.stamina = Math.min(this.maxStamina, this.stamina + 25);
+          this.hunger = Math.min(100, this.hunger + 15);
+          this.audio.playPurchase();
+          this.spawnBurst(this.px, this.py + 1.3, this.pz, 8, 0x22d3ee, 3.5);
+          this.showToast('Drank Bio-Nimbu · +15 HP & +25 Stamina');
+          this.emitHud();
+        }
+        break;
+      case 'shower':
+        this.hp = Math.min(this.maxHp, this.hp + 20);
+        this.stamina = Math.min(this.maxStamina, this.stamina + 40);
+        this.policeState = {
+          ...this.policeState,
+          suspicion: Math.max(0, this.policeState.suspicion - 35),
+        };
+        this.audio.playPickup(2);
+        this.spawnBurst(this.px, this.py + 1.5, this.pz, 12, 0x7dd3fc, 3.6);
+        this.showToast('Refreshed from Shower · +20 HP & +40 Stamina');
+        this.emitHud();
+        break;
+      case 'wardrobe': {
+        this.currentOutfitIndex = (this.currentOutfitIndex + 1) % PLAYER_OUTFITS.length;
+        const outfit = PLAYER_OUTFITS[this.currentOutfitIndex];
+        applyPlayerOutfit(this.playerRig, outfit);
+        this.policeState = {
+          ...this.policeState,
+          suspicion: Math.max(0, this.policeState.suspicion - 45),
+        };
+        const sw = notifyVehicleOrOutfitSwitch(this.policeState, {
+          newOutfitIndex: this.currentOutfitIndex,
+        });
+        this.policeState = sw.next;
+        this.audio.playPurchase();
+        this.spawnBurst(this.px, this.py + 1.3, this.pz, 12, outfit.accent, 4.0);
+        this.showToast(
+          sw.triggered
+            ? `Disguised as ${outfit.name} · Police Search Weakened!`
+            : `Equipped Outfit: ${outfit.name}`,
+        );
+        this.emitHud();
+        break;
+      }
+      case 'computer':
+        this.credits += 150;
+        this.score += 75;
+        this.policeState = {
+          ...this.policeState,
+          suspicion: Math.max(0, this.policeState.suspicion - 25),
+        };
+        this.audio.playPurchase();
+        this.spawnBurst(this.px, this.py + 1.3, this.pz, 10, 0x38bdf8, 3.8);
+        this.showToast('Terminal Intel Decrypted · +₹150');
+        this.emitHud();
+        break;
+      case 'telephone': {
+        const hasNearbyRide = this.vehicles.some(
+          (v) => !v.phys.wrecked && !v.isPolice && Math.hypot(v.phys.x - this.px, v.phys.z - this.pz) < 28,
+        );
+        if (!hasNearbyRide) {
+          this.valetDeliveryCount += 1;
+          const ang = this.pHeading;
+          const spawnX = this.px + Math.sin(ang) * 8;
+          const spawnZ = this.pz + Math.cos(ang) * 8;
+          const safe = resolveCircleAabbCollisionGrid(spawnX, spawnZ, 2.2, STATIC_COLLIDER_GRID);
+          this.spawnVehicle(
+            `valet_${this.valetDeliveryCount}`,
+            'Valet Garuda GT-2099',
+            'interceptor',
+            safe.x,
+            safe.z,
+            ang,
+          );
+          this.audio.playPurchase();
+          this.spawnBurst(safe.x, groundHeightAt(safe.x, safe.z) + 1.2, safe.z, 12, 0x22d3ee, 4.5);
+          this.showToast('Valet Delivered Garuda GT-2099 Nearby!');
+        } else {
+          this.shield = Math.min(this.maxShield, this.shield + 25);
+          this.audio.playPickup(2);
+          this.showToast('Kiran Rao: "GPS Intel Synced — Stay Sharp, Aarav." (+25 Shield)');
+        }
+        this.emitHud();
+        break;
+      }
+      case 'shop_counter':
+        this.activeVenue = 'weapon_shop';
+        this.input.clearHeldInputs();
+        this.input.releasePointerLock();
+        this.audio.playPurchase();
+        this.emitHud();
+        break;
+      case 'fuel_pump':
+      case 'garage_equipment':
+        this.performVehicleService(target.serviceKind === 'garage' ? 'garage' : 'fuel');
+        break;
+      case 'elevator': {
+        const elev = this.elevatorRuntimes.find((e) => e.spec.id === target.elevatorId);
+        if (elev) {
+          const toTop = target.elevatorTargetFloor === 'top';
+          elev.atTop = toTop;
+          elev.currentY = toTop ? elev.spec.roofY : elev.spec.groundY;
+          elev.cabinGroup.position.y = elev.currentY;
+          this.py = elev.currentY;
+          this.pGrounded = true;
+          this.audio.playPickup(toTop ? 3 : 1);
+          this.showToast(toTop ? `${elev.spec.label} · Arrived at Roof` : `${elev.spec.label} · Arrived at Ground`);
+        }
+        this.emitHud();
+        break;
+      }
+      case 'prison_cot':
+        this.timeOfDayHours = advanceClockHours(this.timeOfDayHours, 4);
+        this.hp = this.maxHp;
+        this.stamina = this.maxStamina;
+        this.hunger = Math.max(this.hunger, 80);
+        this.shield = this.maxShield;
+        if (this.prisonState.detained) {
+          this.prisonState = { ...this.prisonState, sentenceRemainingSec: 0 };
+          this.unlockPrisonGate();
+          this.restoreConfiscatedWeapons();
+          this.showToast('Served Sentence on Cell Cot · South Gate Open!');
+        } else {
+          this.showToast('Rested on Cot · Full HP & Stamina Restored');
+        }
+        this.audio.playPickup(2);
+        this.spawnBurst(this.px, this.py + 1.3, this.pz, 10, 0x10b981, 3.8);
+        this.emitHud();
+        break;
+      case 'prison_terminal':
+        if (this.prisonState.detained) {
+          this.unlockPrisonGate();
+          this.spawnBurst(this.px, this.py + 1.3, this.pz, 12, 0x22d3ee, 4.2);
+          this.showToast('Warden Security Overridden · South Gate Open!');
+        } else {
+          this.credits += 100;
+          this.audio.playPurchase();
+          this.showToast('Extracted Warden Logs · +₹100');
+        }
+        this.emitHud();
+        break;
+      case 'prison_locker':
+        if (this.prisonState.weaponsConfiscated || this.confiscatedWeapons.length > 0) {
+          this.restoreConfiscatedWeapons();
+          this.audio.playPurchase();
+          this.spawnBurst(this.px, this.py + 1.3, this.pz, 10, 0xfbbf24, 4.0);
+          this.showToast('Reclaimed Confiscated Weapons & Gear!');
+        } else {
+          this.showToast('Evidence Locker Empty · All Gear Equipped');
+        }
+        this.emitHud();
+        break;
+      case 'prison_bail':
+        if (this.prisonState.detained && !this.prisonState.gateUnlocked) {
+          this.payPrisonBailAction();
+        } else {
+          this.showToast('Bail Kiosk · No Active Detention Sentence');
+          this.emitHud();
+        }
+        break;
+      default:
+        this.emitHud();
+        break;
+    }
   }
 
   private updateVenuesAndDoors(dt: number): void {
@@ -3618,6 +5094,11 @@ export class SuryaEngine {
       for (const prop of vr.instance.animatedProps) {
         prop.rotation.z = Math.sin(this.elapsed * 2.1) * 0.09;
       }
+    }
+    if (this.prisonGateProp) {
+      const targetGate = this.prisonState.gateUnlocked ? 1 : 0;
+      this.prisonGateOpenRatio = THREE.MathUtils.damp(this.prisonGateOpenRatio, targetGate, 6, dt);
+      this.prisonGateProp.gateLeaf.position.x = this.prisonGateOpenRatio * 3.85;
     }
   }
 
@@ -3723,6 +5204,7 @@ export class SuryaEngine {
       isShielded?: boolean;
       crouching?: boolean;
       climbing?: boolean;
+      surrendering?: boolean;
     },
   ): void {
     const strideAmp = opts.grounded ? Math.min(1, opts.speed / Math.max(1, opts.maxSpeed)) : 0;
@@ -3730,6 +5212,22 @@ export class SuryaEngine {
     const breath = Math.sin(opts.elapsed * 2.4);
     const crouchDrop = opts.crouching ? 0.22 : 0;
     const recoil = opts.recoil ?? 0;
+
+    if (opts.surrendering) {
+      rig.pelvisGroup.position.y = 0.91 + breath * 0.01;
+      rig.pelvisGroup.rotation.set(0, 0, 0);
+      rig.torsoPivot.rotation.set(0.04, 0, 0);
+      rig.headPivot.rotation.set(0.05, Math.sin(opts.elapsed * 1.4) * 0.12, 0);
+      rig.leftLeg.rotation.set(0.04, 0, 0.06);
+      rig.leftKnee.rotation.set(0.08, 0, 0);
+      rig.rightLeg.rotation.set(-0.04, 0, -0.06);
+      rig.rightKnee.rotation.set(0.08, 0, 0);
+      rig.leftArm.rotation.set(-2.65, 0.15, 0.28);
+      rig.leftElbow.rotation.set(-0.42, 0, 0);
+      rig.rightArm.rotation.set(-2.65, -0.15, -0.28);
+      rig.rightElbow.rotation.set(-0.42, 0, 0);
+      return;
+    }
 
     if (opts.rollProgress && opts.rollProgress > 0 && opts.rollProgress < 1) {
       const p = opts.rollProgress;
@@ -3974,7 +5472,8 @@ export class SuryaEngine {
       (this.aimPoseTimer > 0 ||
         this.input.isMouseFiring ||
         this.input.virtualFire ||
-        this.input.isRightAiming);
+        this.input.isRightAiming ||
+        this.input.virtualAim);
 
     const rollTriggered =
       this.input.justPressed.has('AltLeft') ||
@@ -4062,6 +5561,7 @@ export class SuryaEngine {
       STATIC_COLLIDER_GRID,
       this.climbing ? undefined : this.dynamicColliders,
       this.openDoorIds,
+      this.py,
     );
     this.px = col.x;
     this.pz = col.z;
@@ -4077,8 +5577,9 @@ export class SuryaEngine {
     this.pz = bnd.z;
 
     const water = getWaterSampleAt(this.px, this.pz);
-    const groundY = groundHeightAt(this.px, this.pz);
-    const floorY = water.inWater
+    const roofY = getWalkableRoofHeightAt(this.px, this.pz, this.py);
+    const groundY = Math.max(groundHeightAt(this.px, this.pz), roofY);
+    const floorY = water.inWater && roofY <= 0.5
       ? water.zone === 'ganga'
         ? water.surfaceY - 0.84
         : water.surfaceY - water.depth * 0.35
@@ -4177,6 +5678,7 @@ export class SuryaEngine {
       moveLocalZ,
       crouching: this.crouching,
       climbing: this.climbing,
+      surrendering: this.surrendering || this.arrestStage === 'cuffing',
     });
 
     this.playerRig.pelvisGroup.scale.set(this.squashX, this.squashY, this.squashX);
@@ -4520,7 +6022,7 @@ export class SuryaEngine {
   }
 
   private firePlayerPulse(): void {
-    if (this.fireCooldown > 0) return;
+    if (this.fireCooldown > 0 || this.interactionState.active) return;
 
     this.computeAimTarget(_aimTarget);
     const adx = _aimTarget.x - this.px;
@@ -4761,7 +6263,7 @@ export class SuryaEngine {
         continue;
       }
 
-      // Witness reporting countdown
+      // Witness reporting countdown (only sees actual crime spot or updates if witness still has LOS)
       if (c.witnessTimer > 0) {
         c.witnessTimer -= dt;
         c.rig.witnessMarker.visible = true;
@@ -4773,7 +6275,13 @@ export class SuryaEngine {
         } else if (c.witnessTimer <= 0 && !c.witnessReported) {
           c.witnessReported = true;
           c.rig.witnessMarker.visible = false;
-          this.policeState = onWitnessReportedCrime(this.policeState, this.px, this.py, this.pz);
+          const stillSees =
+            distToPlayer < 34 &&
+            hasLineOfSight2DGrid(c.x, c.z, this.px, this.pz, STATIC_COLLIDER_GRID, this.dynamicColliders);
+          const repX = stillSees ? this.px : (c.witnessCrimeX ?? c.x);
+          const repY = stillSees ? this.py : (c.witnessCrimeY ?? 0);
+          const repZ = stillSees ? this.pz : (c.witnessCrimeZ ?? c.z);
+          this.policeState = onWitnessReportedCrime(this.policeState, repX, repY, repZ);
           this.audio.playAlert();
           this.showToast('Witness Called Police · Investigation Dispatched!');
         }
@@ -4885,17 +6393,22 @@ export class SuryaEngine {
   }
 
   private managePoliceDispatch(): void {
+    if (this.policeState.withdrawing || this.prisonState.detained) return;
     const plan = computeEscalatedPoliceResponse(
       this.policeState.stars,
       this.policeState.stage,
       this.py,
+      this.policeState.searchIntensity,
     );
     if (this.policeState.stars <= 0 || plan.groundPatrolCars + plan.footOfficers + plan.airInterceptors === 0) {
       return;
     }
 
+    const lastX = this.policeState.lastKnownX ?? this.px;
+    const lastZ = this.policeState.lastKnownZ ?? this.pz;
+
     const activeGroundCars = this.vehicles.filter(
-      (v) => v.isPolice && !v.isPoliceAir && !v.occupiedByPlayer,
+      (v) => v.isPolice && !v.isPoliceAir && !v.occupiedByPlayer && !v.withdrawing,
     ).length;
     if (activeGroundCars < plan.groundPatrolCars) {
       const spawns: [number, number][] = [
@@ -4908,25 +6421,29 @@ export class SuryaEngine {
         [0, 118],
         [-118, 0],
         [118, 0],
+        [lastX + 42, lastZ],
+        [lastX - 42, lastZ],
+        [lastX, lastZ + 42],
+        [lastX, lastZ - 42],
       ];
       let best = spawns[0];
       let bestScore = Infinity;
       for (const s of spawns) {
-        const d = Math.hypot(s[0] - this.px, s[1] - this.pz);
+        const clamped = resolveCircleBounds(s[0], s[1], 4, PLAYABLE_RADIUS - 20);
+        const d = Math.hypot(clamped.x - lastX, clamped.z - lastZ);
         if (d > 26 && d < bestScore) {
           bestScore = d;
-          best = s;
+          best = [clamped.x, clamped.z];
         }
       }
-      const tx = this.policeState.lastKnownX ?? this.px;
-      const tz = this.policeState.lastKnownZ ?? this.pz;
-      const h = Math.atan2(tx - best[0], tz - best[1]);
+      const safeCar = resolveCircleAabbCollisionGrid(best[0], best[1], 2.1, STATIC_COLLIDER_GRID);
+      const h = Math.atan2(lastX - safeCar.x, lastZ - safeCar.z);
       this.spawnVehicle(
         `pol_car_${Date.now()}_${activeGroundCars}`,
         'Surya Police Interceptor',
         'police_car',
-        best[0],
-        best[1],
+        safeCar.x,
+        safeCar.z,
         h,
         undefined,
         undefined,
@@ -4937,19 +6454,23 @@ export class SuryaEngine {
     }
 
     const activeAirCars = this.vehicles.filter(
-      (v) => v.isPolice && v.isPoliceAir && !v.occupiedByPlayer,
+      (v) => v.isPolice && v.isPoliceAir && !v.occupiedByPlayer && !v.withdrawing,
     ).length;
     if (activeAirCars < plan.airInterceptors) {
       const ang = Math.random() * Math.PI * 2;
-      const ax = Math.cos(ang) * 52;
-      const az = Math.sin(ang) * 52;
+      const airRing = resolveCircleBounds(
+        lastX + Math.cos(ang) * 52,
+        lastZ + Math.sin(ang) * 52,
+        6,
+        PLAYABLE_RADIUS - 20,
+      );
       this.spawnVehicle(
         `pol_air_${Date.now()}_${activeAirCars}`,
         'Surya Sky-Patrol',
         'police_car',
-        ax,
-        az,
-        Math.atan2(this.px - ax, this.pz - az),
+        airRing.x,
+        airRing.z,
+        Math.atan2(lastX - airRing.x, lastZ - airRing.z),
         undefined,
         undefined,
         undefined,
@@ -4963,6 +6484,8 @@ export class SuryaEngine {
         [0, -30, 0],
         [30, 0, Math.PI / 2],
         [-30, 0, Math.PI / 2],
+        [lastX + 28, lastZ, Math.PI / 2],
+        [lastX, lastZ + 28, 0],
       ];
       for (const [rx, rz, rot] of spots) {
         if (this.roadblockProps.length >= plan.roadblocks) break;
@@ -4977,29 +6500,84 @@ export class SuryaEngine {
       this.rebuildDynamicColliders();
     }
 
-    const activeCops = this.enemies.filter((e) => e.kind === 'police' && e.state !== 'ko').length;
+    const activeCops = this.enemies.filter((e) => e.kind === 'police' && e.state !== 'ko' && !e.withdrawing).length;
     if (activeCops < plan.footOfficers && Math.random() < 0.04) {
-      const baseX = this.policeState.lastKnownX ?? this.px;
-      const baseZ = this.policeState.lastKnownZ ?? this.pz;
       const ang = Math.random() * Math.PI * 2;
-      const sx = THREE.MathUtils.clamp(baseX + Math.cos(ang) * 28, -165, 165);
-      const sz = THREE.MathUtils.clamp(baseZ + Math.sin(ang) * 28, -165, 165);
-      const safe = resolveCircleAabbCollision(sx, sz, 0.9, STATIC_COLLIDERS);
+      const copRing = resolveCircleBounds(
+        lastX + Math.cos(ang) * 28,
+        lastZ + Math.sin(ang) * 28,
+        2,
+        PLAYABLE_RADIUS - 20,
+      );
+      const safe = resolveCircleAabbCollisionGrid(copRing.x, copRing.z, 0.9, STATIC_COLLIDER_GRID);
       this.spawnEnemy('police', safe.x, safe.z);
     }
   }
 
   private updatePoliceVehicles(dt: number): void {
     const strobeA = Math.sin(this.elapsed * 16) > 0;
-    for (const v of this.vehicles) {
+    for (let i = this.vehicles.length - 1; i >= 0; i--) {
+      const v = this.vehicles[i];
       if (!v.isPolice || v.occupiedByPlayer || v.phys.wrecked) continue;
+
+      if (v.withdrawing || this.policeState.withdrawing || this.policeState.stars <= 0) {
+        v.withdrawing = true;
+        v.withdrawTimer = (v.withdrawTimer ?? 10) - dt;
+        if (v.rig.redBeaconMat && v.rig.blueBeaconMat) {
+          v.rig.redBeaconMat.emissiveIntensity = 0.2;
+          v.rig.blueBeaconMat.emissiveIntensity = 0.2;
+        }
+        const awayX = v.phys.x - this.px;
+        const awayZ = v.phys.z - this.pz;
+        const awayLen = Math.hypot(awayX, awayZ);
+        const dirH = awayLen > 1 ? Math.atan2(awayX, awayZ) : v.phys.heading;
+        v.phys.heading += shortestAngleDelta(v.phys.heading, dirH) * (1 - Math.exp(-3 * dt));
+        if (v.isPoliceAir) {
+          v.phys.flightMode = 'flying';
+          v.phys.speed = THREE.MathUtils.damp(v.phys.speed, 24, 3, dt);
+          v.phys.x += Math.sin(v.phys.heading) * v.phys.speed * dt;
+          v.phys.z += Math.cos(v.phys.heading) * v.phys.speed * dt;
+          v.phys.y += dt * 4.5;
+        } else {
+          v.phys.speed = THREE.MathUtils.damp(v.phys.speed, 15, 3, dt);
+          v.phys.x += Math.sin(v.phys.heading) * v.phys.speed * dt;
+          v.phys.z += Math.cos(v.phys.heading) * v.phys.speed * dt;
+          const col = resolveCircleAabbCollisionGrid(
+            v.phys.x,
+            v.phys.z,
+            1.55,
+            STATIC_COLLIDER_GRID,
+            this.dynamicColliders,
+            this.openDoorIds,
+          );
+          if (col.collided) {
+            v.phys.x = col.x;
+            v.phys.z = col.z;
+            v.phys.heading += 1.4 * dt;
+          }
+          v.phys.y = groundHeightAt(v.phys.x, v.phys.z);
+        }
+        this.applyVehicleVisuals(v, dt);
+        if ((v.withdrawTimer ?? 0) <= 0 || awayLen > 135) {
+          this.scene.remove(v.rig.root);
+          this.vehicles.splice(i, 1);
+        }
+        continue;
+      }
 
       if (v.rig.redBeaconMat && v.rig.blueBeaconMat) {
         v.rig.redBeaconMat.emissiveIntensity = strobeA ? 4.2 : 0.35;
         v.rig.blueBeaconMat.emissiveIntensity = strobeA ? 0.35 : 4.2;
       }
 
+      const maxSight = 48 * this.stealthStatus.detectionMult;
+      const hiddenFromAir =
+        Boolean(v.isPoliceAir) &&
+        (isInsideUndergroundZone(this.px, this.py, this.pz) !== null ||
+          isUnderCityFlyover(this.px, this.py, this.pz) ||
+          getVenueAtPosition(this.px, this.pz) !== null);
       const unitSees =
+        !hiddenFromAir &&
         hasLineOfSight2DGrid(
           v.phys.x,
           v.phys.z,
@@ -5009,9 +6587,15 @@ export class SuryaEngine {
           this.dynamicColliders,
           v.phys.y + 1.4,
           this.py + 1.5,
-        ) && distance3D(v.phys.x, v.phys.y, v.phys.z, this.px, this.py, this.pz) < 48;
+        ) &&
+        distance3D(v.phys.x, v.phys.y, v.phys.z, this.px, this.py, this.pz) < maxSight;
 
-      const aiState = determineUnitAiState(this.policeState.stage, unitSees, Boolean(v.isRoadblock));
+      const aiState = determineUnitAiState(
+        this.policeState.stage,
+        unitSees,
+        Boolean(v.isRoadblock),
+        this.policeState.withdrawing,
+      );
       const lastX = this.policeState.lastKnownX ?? this.px;
       const lastZ = this.policeState.lastKnownZ ?? this.pz;
 
@@ -5231,40 +6815,65 @@ export class SuryaEngine {
         continue;
       }
 
-      // Police units respect Progressive LOS & Search Area!
+      // Police units respect Progressive LOS, Search Area & Withdrawal!
       let targetX = this.px;
       let targetZ = this.pz;
       let canEngage = true;
 
       if (e.kind === 'police') {
-        const distReal = Math.hypot(this.px - e.x, this.pz - e.z);
-        const unitSees =
-          distReal < 44 &&
-          hasLineOfSight2DGrid(
-            e.x,
-            e.z,
-            this.px,
-            this.pz,
-            STATIC_COLLIDER_GRID,
-            this.dynamicColliders,
-            e.y + 1.6,
-            this.py + 1.5,
+        if (e.withdrawing || this.policeState.withdrawing || this.policeState.stars <= 0) {
+          e.withdrawing = true;
+          e.withdrawTimer = (e.withdrawTimer ?? 9) - dt;
+          const awayX = e.x - this.px;
+          const awayZ = e.z - this.pz;
+          const awayD = Math.hypot(awayX, awayZ);
+          if ((e.withdrawTimer ?? 0) <= 0 || awayD > 110) {
+            this.scene.remove(e.rig.root);
+            this.enemies.splice(i, 1);
+            continue;
+          }
+          targetX = awayD > 0.5 ? e.x + (awayX / awayD) * 24 : e.x + 24;
+          targetZ = awayD > 0.5 ? e.z + (awayZ / awayD) * 24 : e.z + 24;
+          canEngage = false;
+        } else {
+          const distReal = Math.hypot(this.px - e.x, this.pz - e.z);
+          const maxSight = 44 * this.stealthStatus.detectionMult;
+          const unitSees =
+            distReal < maxSight &&
+            hasLineOfSight2DGrid(
+              e.x,
+              e.z,
+              this.px,
+              this.pz,
+              STATIC_COLLIDER_GRID,
+              this.dynamicColliders,
+              e.y + 1.6,
+              this.py + 1.5,
+            );
+          const ai = determineUnitAiState(
+            this.policeState.stage,
+            unitSees,
+            false,
+            this.policeState.withdrawing,
           );
-        const ai = determineUnitAiState(this.policeState.stage, unitSees, false);
-        const lastX = this.policeState.lastKnownX ?? this.px;
-        const lastZ = this.policeState.lastKnownZ ?? this.pz;
+          const lastX = this.policeState.lastKnownX ?? this.px;
+          const lastZ = this.policeState.lastKnownZ ?? this.pz;
 
-        if (ai === 'investigate') {
-          targetX = lastX;
-          targetZ = lastZ;
-          canEngage = false;
-        } else if (ai === 'search') {
-          e.searchAngle += dt * 0.75;
-          targetX = lastX + Math.cos(e.searchAngle) * 14;
-          targetZ = lastZ + Math.sin(e.searchAngle) * 14;
-          canEngage = false;
-        } else if (ai === 'patrol') {
-          canEngage = false;
+          if (ai === 'investigate') {
+            targetX = lastX;
+            targetZ = lastZ;
+            canEngage = false;
+          } else if (ai === 'search') {
+            e.searchAngle += dt * 0.75;
+            targetX = lastX + Math.cos(e.searchAngle) * 14;
+            targetZ = lastZ + Math.sin(e.searchAngle) * 14;
+            canEngage = false;
+          } else if (ai === 'patrol' || ai === 'withdraw') {
+            canEngage = false;
+          } else if (this.surrendering || this.arrestStage === 'cuffing' || this.arrestStage === 'busted') {
+            // Officers move in to arrest rather than shooting a surrendering suspect
+            canEngage = false;
+          }
         }
       }
 
@@ -5324,7 +6933,7 @@ export class SuryaEngine {
               activeAttackers++;
             }
           } else {
-            const spd = canEngage ? 4.8 : 5.6;
+            const spd = e.withdrawing ? 5.2 : canEngage ? 4.8 : 5.6;
             e.vx = THREE.MathUtils.damp(e.vx, (dx / dist) * spd, 9, dt);
             e.vz = THREE.MathUtils.damp(e.vz, (dz / dist) * spd, 9, dt);
             if (canEngage && dist < 20 && e.state === 'patrol' && e.stateTimer <= 0 && activeAttackers < 2) {
@@ -5885,7 +7494,7 @@ export class SuryaEngine {
   private updateCamera(dt: number): void {
     const insideVenue = !this.activeVehicle ? getVenueAtPosition(this.px, this.pz) : null;
     const isFlying = Boolean(this.activeVehicle && this.activeVehicle.phys.flightMode !== 'ground');
-    const aiming = this.input.isRightAiming && !this.activeVehicle;
+    const aiming = (this.input.isRightAiming || this.input.virtualAim) && !this.activeVehicle;
     const speedAbs = this.activeVehicle
       ? Math.abs(this.activeVehicle.phys.speed)
       : Math.hypot(this.pvx, this.pvz);
@@ -6151,6 +7760,21 @@ export class SuryaEngine {
     const vPhys = this.activeVehicle?.phys ?? null;
     const vSpec = this.activeVehicle ? VEHICLE_SPECS[this.activeVehicle.kind] : null;
 
+    const activeInteraction: ActiveInteractionSnapshot | null = this.interactionState.active
+      ? {
+          id: this.interactionState.active.target.id,
+          kind: this.interactionState.active.target.kind,
+          label: this.interactionState.active.target.label,
+          phase: this.interactionState.active.phase,
+          progress: Math.min(
+            1,
+            this.interactionState.active.elapsedActive /
+              Math.max(0.25, this.interactionState.active.totalDuration),
+          ),
+          cancellable: this.interactionState.active.target.cancellable,
+        }
+      : null;
+
     this.onHudUpdate({
       phase: this.phase,
       outcome: this.outcome,
@@ -6169,6 +7793,7 @@ export class SuryaEngine {
       climbing: this.climbing,
       swimming: this.inWater,
       rolling: this.rollTimer > 0,
+      aiming: Boolean((this.input?.isRightAiming || this.input?.virtualAim) && !this.activeVehicle),
       meleeComboStage: this.meleeCombo.stage,
       credits: Math.round(this.credits),
       score: Math.round(this.score),
@@ -6182,6 +7807,17 @@ export class SuryaEngine {
       searchCenterZ: this.policeState.lastKnownZ,
       searchRadius: this.policeState.searchRadius,
       searchRemainingSec: Math.ceil(this.policeState.searchTimer),
+      searchIntensity: Number(this.policeState.searchIntensity.toFixed(2)),
+      policeWithdrawing: this.policeState.withdrawing,
+      stealthStatus: { ...this.stealthStatus },
+      arrestStage: this.arrestStage,
+      arrestProgress: Number(this.arrestProgress.toFixed(2)),
+      canSurrender:
+        this.phase === 'playing' &&
+        this.policeState.stars > 0 &&
+        !this.prisonState.detained &&
+        this.arrestStage !== 'busted',
+      prisonState: { ...this.prisonState },
       district: getDistrictAt(this.px, this.pz),
       activeWeapon: this.activeWeapon,
       unlockedWeapons: [...this.unlockedWeapons],
@@ -6199,6 +7835,8 @@ export class SuryaEngine {
       boostCharge: vPhys ? Math.round(vPhys.boostCharge) : 100,
       nearbyVehicleName,
       nearbyPrompt,
+      activeInteraction,
+      outfitName: PLAYER_OUTFITS[this.currentOutfitIndex].name,
       activeVenue: this.activeVenue,
       activeVenueName: activeVenueDef ? activeVenueDef.name : null,
       insideVenue: insideVenueDef ? insideVenueDef.kind : null,
@@ -6232,7 +7870,10 @@ export class SuryaEngine {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('orientationchange', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     this.renderer.domElement.removeEventListener('wheel', this.handleWheel);

@@ -12,6 +12,7 @@ import { SpatialHashGrid } from './spatialIndex';
 import {
   buildExpandedCityBuildings,
   buildFlyoverColliders,
+  CITY_FLYOVERS,
   EXPANDED_PLAYABLE_RADIUS,
   EXPANDED_TERRAIN_RADIUS,
   getOuterDistrictAt,
@@ -199,7 +200,134 @@ export const GYM_EXERCISES: GymExerciseItem[] = [
     bonusMaxStamina: 16,
     bonusSpeed: 0.7,
   },
+  {
+    id: 'dumbbells_curls',
+    name: 'Dumbbell Hypertrophy Curls',
+    desc: 'Permanently +1 Strength & +10 Max Stamina',
+    price: 60,
+    staminaCost: 18,
+    bonusStrength: 1,
+    bonusMaxHp: 4,
+    bonusMaxStamina: 10,
+    bonusSpeed: 0.1,
+  },
+  {
+    id: 'barbell_deadlift',
+    name: 'Barbell Power Deadlift',
+    desc: 'Permanently +2 Strength & +12 Max HP',
+    price: 110,
+    staminaCost: 28,
+    bonusStrength: 2,
+    bonusMaxHp: 12,
+    bonusMaxStamina: 6,
+    bonusSpeed: 0,
+  },
+  {
+    id: 'cable_pulldown',
+    name: 'Cyber-Cable Lat Pulldown',
+    desc: 'Permanently +1 Strength, +10 Max HP & +8 Max Stamina',
+    price: 90,
+    staminaCost: 22,
+    bonusStrength: 1,
+    bonusMaxHp: 10,
+    bonusMaxStamina: 8,
+    bonusSpeed: 0.15,
+  },
 ];
+
+export interface RooftopElevatorSpec {
+  id: string;
+  buildingId: string;
+  label: string;
+  /** Center of the exterior glass elevator shaft */
+  shaftX: number;
+  shaftZ: number;
+  /** Direction the elevator door opens (+1 = south +Z, -1 = north -Z) */
+  doorDirZ: 1 | -1;
+  groundY: number;
+  roofY: number;
+  /** Walkable roof pad bounds (main roof + access skybridge) */
+  roofMinX: number;
+  roofMaxX: number;
+  roofMinZ: number;
+  roofMaxZ: number;
+}
+
+export const ROOFTOP_ELEVATOR_SPECS: RooftopElevatorSpec[] = [
+  {
+    id: 'elev_surya_corp',
+    buildingId: 'dt_nw_1',
+    label: 'Surya Corp Sky-Elevator',
+    shaftX: -26,
+    shaftZ: -77.6,
+    doorDirZ: 1,
+    groundY: 0,
+    roofY: 42,
+    roofMinX: -30.5,
+    roofMaxX: -21.5,
+    roofMinZ: -90.5,
+    roofMaxZ: -76.4,
+  },
+  {
+    id: 'elev_vikram_tower',
+    buildingId: 'dt_ne_1',
+    label: 'Vikram Tower Sky-Elevator',
+    shaftX: 24,
+    shaftZ: -77.6,
+    doorDirZ: 1,
+    groundY: 0,
+    roofY: 46,
+    roofMinX: 19.5,
+    roofMaxX: 28.5,
+    roofMinZ: -90.5,
+    roofMaxZ: -76.4,
+  },
+  {
+    id: 'elev_prana_hospital',
+    buildingId: 'civic_hospital',
+    label: 'Prana Helipad Elevator',
+    shaftX: 44,
+    shaftZ: 77.6,
+    doorDirZ: -1,
+    groundY: 0,
+    roofY: 12.66,
+    roofMinX: 38.0,
+    roofMaxX: 50.0,
+    roofMinZ: 76.4,
+    roofMaxZ: 91.5,
+  },
+  {
+    id: 'elev_vayu_atc',
+    buildingId: 'exp_airport_atc',
+    label: 'Vayu ATC Tower Lift',
+    shaftX: 472,
+    shaftZ: -268.6,
+    doorDirZ: 1,
+    groundY: 0,
+    roofY: 33.1,
+    roofMinX: 466.5,
+    roofMaxX: 477.5,
+    roofMinZ: -281.5,
+    roofMaxZ: -267.4,
+  },
+];
+
+export function getWalkableRoofHeightAt(x: number, z: number, currentY: number): number {
+  let highest = 0;
+  for (let i = 0; i < ROOFTOP_ELEVATOR_SPECS.length; i++) {
+    const e = ROOFTOP_ELEVATOR_SPECS[i];
+    if (
+      currentY >= e.roofY - 2.0 &&
+      x >= e.roofMinX &&
+      x <= e.roofMaxX &&
+      z >= e.roofMinZ &&
+      z <= e.roofMaxZ
+    ) {
+      if (e.roofY > highest) highest = e.roofY;
+    }
+  }
+  return highest;
+}
 
 export const PLAYABLE_RADIUS = EXPANDED_PLAYABLE_RADIUS;
 export const WORLD_TERRAIN_RADIUS = EXPANDED_TERRAIN_RADIUS;
@@ -432,16 +560,221 @@ export const OUTER_BUILDINGS: BuildingFootprint[] = buildExpandedCityBuildings(C
 
 export const CITY_BUILDINGS: BuildingFootprint[] = [...CORE_BUILDINGS, ...OUTER_BUILDINGS];
 
+export interface UndergroundZoneDef {
+  id: string;
+  name: string;
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+  h: number;
+  axis: 'ns' | 'ew';
+}
+
+export const UNDERGROUND_ZONES: UndergroundZoneDef[] = [
+  {
+    id: 'ug_central_metro',
+    name: 'Surya Metro Underpass',
+    x: -38,
+    z: -66,
+    w: 10,
+    d: 14,
+    h: 4.5,
+    axis: 'ns',
+  },
+  {
+    id: 'ug_dock_culvert',
+    name: 'Vishwakarma Dock Tunnel',
+    x: -24,
+    z: 112,
+    w: 16,
+    d: 10,
+    h: 4.5,
+    axis: 'ew',
+  },
+  {
+    id: 'ug_downtown_garage',
+    name: 'Vikram Sub-Parking Bay',
+    x: 22,
+    z: -138,
+    w: 12,
+    d: 14,
+    h: 4.5,
+    axis: 'ns',
+  },
+];
+
+export interface HidingSpotDef {
+  id: string;
+  name: string;
+  kind: 'alley' | 'foliage' | 'alcove' | 'rooftop_cover';
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+}
+
+export const HIDING_SPOTS: HidingSpotDef[] = [
+  { id: 'hide_bazaar_alley', name: 'Bazaar Shadow Alcove', kind: 'alley', x: -36, y: 0, z: -24, radius: 3.8 },
+  { id: 'hide_armory_nook', name: 'Armory Service Alcove', kind: 'alcove', x: -32, y: 0, z: -24.5, radius: 3.4 },
+  { id: 'hide_ghat_foliage', name: 'Dal Lake Banyan Thicket', kind: 'foliage', x: -38, y: 0, z: 30, radius: 4.2 },
+  { id: 'hide_isro_alley', name: 'ISRO Conduit Alley', kind: 'alley', x: 38, y: 0, z: -26, radius: 3.8 },
+  { id: 'hide_lotus_garden', name: 'Lotus Garden Grove', kind: 'foliage', x: 20, y: 0, z: 38, radius: 4.0 },
+  { id: 'hide_dock_crates', name: 'Freight Container Bay', kind: 'alcove', x: -56, y: 0, z: 78, radius: 4.4 },
+  { id: 'hide_park_thicket', name: 'Central Park Bamboo Grove', kind: 'foliage', x: -452, y: 0, z: -408, radius: 5.2 },
+  { id: 'hide_harbour_stacks', name: 'Harbour Cargo Shelter', kind: 'alcove', x: 230, y: 0, z: 468, radius: 4.5 },
+  { id: 'hide_surya_roof', name: 'Surya Corp Rooftop HVAC', kind: 'rooftop_cover', x: -26, y: 42, z: -86, radius: 4.5 },
+  { id: 'hide_vikram_roof', name: 'Vikram Tower Roof Tank', kind: 'rooftop_cover', x: 24, y: 46, z: -86, radius: 4.5 },
+];
+
+export const PRISON_COMPOUND = {
+  id: 'civic_prison',
+  name: 'Kala Pani Correctional',
+  x: -132,
+  z: 104,
+  w: 24,
+  d: 20,
+  h: 9.5,
+  gateX: -132,
+  gateZ: 113.6,
+  yardSpawnX: -132,
+  yardSpawnZ: 106,
+  releaseSpawnX: -132,
+  releaseSpawnZ: 117.5,
+} as const;
+
+export function buildPrisonCompoundColliders(b: BuildingFootprint): ColliderBox[] {
+  const hw = b.w * 0.5;
+  const hd = b.d * 0.5;
+  const wallT = 0.8;
+  const wallH = 5.8;
+  const gateHalfW = 2.1;
+  const southWingW = Math.max(2.0, hw - gateHalfW);
+  const southLeftX = b.x - gateHalfW - southWingW * 0.5;
+  const southRightX = b.x + gateHalfW + southWingW * 0.5;
+  const frontZ = b.z + hd - wallT * 0.5;
+  const backZ = b.z - hd + wallT * 0.5;
+
+  return [
+    { id: `${b.id}_north`, x: b.x, z: backZ, halfW: hw, halfD: wallT * 0.5, height: wallH, label: b.signText },
+    { id: `${b.id}_west`, x: b.x - hw + wallT * 0.5, z: b.z, halfW: wallT * 0.5, halfD: hd, height: wallH },
+    { id: `${b.id}_east`, x: b.x + hw - wallT * 0.5, z: b.z, halfW: wallT * 0.5, halfD: hd, height: wallH },
+    { id: `${b.id}_south_l`, x: southLeftX, z: frontZ, halfW: southWingW * 0.5, halfD: wallT * 0.5, height: wallH },
+    { id: `${b.id}_south_r`, x: southRightX, z: frontZ, halfW: southWingW * 0.5, halfD: wallT * 0.5, height: wallH },
+    {
+      id: `${b.id}_gate`,
+      x: b.x,
+      z: frontZ,
+      halfW: gateHalfW,
+      halfD: wallT * 0.5,
+      height: 5.2,
+      doorId: 'civic_prison_gate',
+    },
+    // Interior Warden Desk & Cell Partition (leaves ample courtyard around -132, 106)
+    { id: `${b.id}_cell_block`, x: b.x - 6.5, z: b.z - 5.2, halfW: 3.4, halfD: 2.2, height: 4.0 },
+  ];
+}
+
+export function buildUndergroundWallColliders(u: UndergroundZoneDef): ColliderBox[] {
+  const wallT = 0.75;
+  if (u.axis === 'ns') {
+    return [
+      { id: `${u.id}_w`, x: u.x - u.w * 0.5 + wallT * 0.5, z: u.z, halfW: wallT * 0.5, halfD: u.d * 0.5, height: u.h },
+      { id: `${u.id}_e`, x: u.x + u.w * 0.5 - wallT * 0.5, z: u.z, halfW: wallT * 0.5, halfD: u.d * 0.5, height: u.h },
+    ];
+  }
+  return [
+    { id: `${u.id}_n`, x: u.x, z: u.z - u.d * 0.5 + wallT * 0.5, halfW: u.w * 0.5, halfD: wallT * 0.5, height: u.h },
+    { id: `${u.id}_s`, x: u.x, z: u.z + u.d * 0.5 - wallT * 0.5, halfW: u.w * 0.5, halfD: wallT * 0.5, height: u.h },
+  ];
+}
+
+export function isInsideUndergroundZone(x: number, y: number, z: number): UndergroundZoneDef | null {
+  for (let i = 0; i < UNDERGROUND_ZONES.length; i++) {
+    const u = UNDERGROUND_ZONES[i];
+    if (
+      y < u.h - 0.3 &&
+      Math.abs(x - u.x) <= u.w * 0.46 &&
+      Math.abs(z - u.z) <= u.d * 0.48
+    ) {
+      return u;
+    }
+  }
+  return null;
+}
+
+export function isUnderCityFlyover(x: number, y: number, z: number): boolean {
+  for (let i = 0; i < CITY_FLYOVERS.length; i++) {
+    const f = CITY_FLYOVERS[i];
+    if (y >= f.deckY - 0.5) continue;
+    const cosY = Math.cos(f.yaw);
+    const sinY = Math.sin(f.yaw);
+    const dx = x - f.x;
+    const dz = z - f.z;
+    const localX = dx * cosY - dz * sinY;
+    const localZ = dx * sinY + dz * cosY;
+    if (Math.abs(localX) <= f.width * 0.48 && Math.abs(localZ) <= f.length * 0.42) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function findNearbyHidingSpot(x: number, y: number, z: number): HidingSpotDef | null {
+  for (let i = 0; i < HIDING_SPOTS.length; i++) {
+    const s = HIDING_SPOTS[i];
+    if (Math.abs(y - s.y) > 2.4) continue;
+    if (Math.hypot(x - s.x, z - s.z) <= s.radius) {
+      return s;
+    }
+  }
+  return null;
+}
+
+export function isInsideCityAlley(
+  x: number,
+  z: number,
+  grid: SpatialHashGrid = STATIC_COLLIDER_GRID,
+): boolean {
+  const nearby = grid.queryCircle(x, z, 8.5, _gridScratch);
+  let leftBlock = false;
+  let rightBlock = false;
+  let frontBlock = false;
+  let backBlock = false;
+  for (let i = 0; i < nearby.length; i++) {
+    const b = nearby[i];
+    if (b.height < 4.5) continue;
+    const dx = b.x - x;
+    const dz = b.z - z;
+    if (Math.abs(dz) < b.halfD + 3.5) {
+      if (dx < -b.halfW && dx > -(b.halfW + 6.5)) leftBlock = true;
+      if (dx > b.halfW && dx < b.halfW + 6.5) rightBlock = true;
+    }
+    if (Math.abs(dx) < b.halfW + 3.5) {
+      if (dz < -b.halfD && dz > -(b.halfD + 6.5)) frontBlock = true;
+      if (dz > b.halfD && dz < b.halfD + 6.5) backBlock = true;
+    }
+  }
+  return (leftBlock && rightBlock) || (frontBlock && backBlock);
+}
+
 export const STATIC_COLLIDERS: ColliderBox[] = [
-  ...CITY_BUILDINGS.map((b) => ({
-    id: b.id,
-    x: b.x,
-    z: b.z,
-    halfW: b.w * 0.5,
-    halfD: b.d * 0.5,
-    height: b.h,
-    label: b.signText,
-  })),
+  ...CITY_BUILDINGS.flatMap((b) =>
+    b.id === 'civic_prison'
+      ? buildPrisonCompoundColliders(b)
+      : [
+          {
+            id: b.id,
+            x: b.x,
+            z: b.z,
+            halfW: b.w * 0.5,
+            halfD: b.d * 0.5,
+            height: b.h,
+            label: b.signText,
+          },
+        ],
+  ),
+  ...UNDERGROUND_ZONES.flatMap(buildUndergroundWallColliders),
   ...ENTERABLE_VENUES.flatMap(buildVenueWallColliders),
   ...buildFlyoverColliders(),
   // Central Chakra Plaza central pedestal collider
@@ -577,6 +910,7 @@ export function resolveCircleAabbCollisionGrid(
   grid: SpatialHashGrid = STATIC_COLLIDER_GRID,
   extraColliders?: readonly ColliderBox[],
   openDoors?: Set<string>,
+  playerY?: number,
 ): { x: number; z: number; collided: boolean } {
   const candidates = grid.queryCircle(x, z, radius + 2, _gridScratch);
   if (extraColliders && extraColliders.length > 0) {
@@ -584,7 +918,7 @@ export function resolveCircleAabbCollisionGrid(
       candidates.push(extraColliders[i]);
     }
   }
-  return resolveCircleAabbCollision(x, z, radius, candidates, openDoors);
+  return resolveCircleAabbCollision(x, z, radius, candidates, openDoors, playerY);
 }
 
 export function resolveCircleAabbCollision(
@@ -593,6 +927,7 @@ export function resolveCircleAabbCollision(
   radius: number,
   colliders: ColliderBox[],
   openDoors?: Set<string>,
+  playerY?: number,
 ): { x: number; z: number; collided: boolean } {
   let outX = x;
   let outZ = z;
@@ -601,6 +936,9 @@ export function resolveCircleAabbCollision(
   for (let i = 0; i < colliders.length; i++) {
     const c = colliders[i];
     if (c.doorId && openDoors?.has(c.doorId)) {
+      continue;
+    }
+    if (playerY !== undefined && c.height > 0 && playerY >= c.height - 0.55) {
       continue;
     }
     const minX = c.x - c.halfW;

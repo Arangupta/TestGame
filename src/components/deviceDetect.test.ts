@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { detectIsTouchDevice } from './deviceDetect';
+import { classifyViewport, detectIsTouchDevice } from './deviceDetect';
 
 test('detectIsTouchDevice hides mobile controls on desktop and laptop computers', () => {
   // Standard desktop mouse + hover PC (even if window is narrow)
@@ -88,4 +88,39 @@ test('detectIsTouchDevice enables mobile controls on mobile phones and tablets',
     }),
     true,
   );
+});
+
+test('classifyViewport distinguishes phone portrait/landscape, tablet, laptop, and high-DPI desktop', () => {
+  const phonePortrait = classifyViewport(390, 844, true, 3);
+  assert.equal(phonePortrait.orientation, 'portrait');
+  assert.equal(phonePortrait.deviceCategory, 'phone');
+  assert.equal(phonePortrait.isCompactPhone, true);
+  assert.equal(phonePortrait.isShortLandscape, false);
+  assert.equal(phonePortrait.isPhoneLayout, true);
+  assert.equal(phonePortrait.isTablet, false);
+  assert.equal(phonePortrait.dpr, 3);
+
+  const phoneLandscape = classifyViewport(844, 390, true, 3);
+  assert.equal(phoneLandscape.orientation, 'landscape');
+  assert.equal(phoneLandscape.deviceCategory, 'phone');
+  assert.equal(phoneLandscape.isCompactPhone, false);
+  assert.equal(phoneLandscape.isShortLandscape, true);
+  assert.equal(phoneLandscape.isPhoneLayout, true);
+
+  const tabletLandscape = classifyViewport(1024, 768, true, 2);
+  assert.equal(tabletLandscape.orientation, 'landscape');
+  assert.equal(tabletLandscape.deviceCategory, 'tablet');
+  assert.equal(tabletLandscape.isTablet, true);
+  assert.equal(tabletLandscape.isPhoneLayout, false);
+  assert.equal(tabletLandscape.isShortLandscape, false);
+
+  const laptop = classifyViewport(1280, 720, false, 1.5);
+  assert.equal(laptop.deviceCategory, 'laptop');
+  assert.equal(laptop.isTouchDevice, false);
+  assert.equal(laptop.isShortLandscape, false);
+
+  const desktopUltrawide = classifyViewport(2560, 1080, false, 2);
+  assert.equal(desktopUltrawide.deviceCategory, 'desktop');
+  assert.equal(desktopUltrawide.orientation, 'landscape');
+  assert.equal(desktopUltrawide.dpr, 2);
 });

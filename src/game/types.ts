@@ -30,7 +30,26 @@ export type PoliceAlertStage =
   | 'pursuit'
   | 'searching';
 
-export type PoliceAiState = 'patrol' | 'investigate' | 'pursue' | 'search' | 'roadblock';
+export type PoliceAiState = 'patrol' | 'investigate' | 'pursue' | 'search' | 'roadblock' | 'withdraw';
+
+export type ArrestStage = 'none' | 'warning' | 'cuffing' | 'busted';
+
+export interface StealthStatusSnapshot {
+  concealed: boolean;
+  reason: string | null;
+  detectionMult: number;
+  disguised: boolean;
+  vehicleSwapped: boolean;
+}
+
+export interface PrisonStatusSnapshot {
+  detained: boolean;
+  facilityName: string;
+  sentenceRemainingSec: number;
+  bailCost: number;
+  gateUnlocked: boolean;
+  weaponsConfiscated: boolean;
+}
 
 export type CrimeSeverity = 'minor' | 'moderate' | 'severe';
 
@@ -275,13 +294,53 @@ export interface MinimapBlip {
   altitude?: number;
 }
 
+export type InteractableKind =
+  | 'gym_dumbbells'
+  | 'gym_barbell'
+  | 'gym_bench_press'
+  | 'gym_treadmill'
+  | 'gym_machine'
+  | 'food_counter'
+  | 'food_kitchen'
+  | 'food_table'
+  | 'bed'
+  | 'sit_chair'
+  | 'sit_bench'
+  | 'sit_sofa'
+  | 'door'
+  | 'elevator'
+  | 'atm'
+  | 'shop_counter'
+  | 'garage_equipment'
+  | 'vending_machine'
+  | 'shower'
+  | 'wardrobe'
+  | 'computer'
+  | 'telephone'
+  | 'fuel_pump'
+  | 'prison_cot'
+  | 'prison_terminal'
+  | 'prison_locker'
+  | 'prison_bail';
+
+export interface ActiveInteractionSnapshot {
+  id: string;
+  kind: InteractableKind;
+  label: string;
+  phase: 'approaching' | 'active' | 'exiting';
+  progress: number;
+  cancellable: boolean;
+}
+
 export interface PromptContext {
-  kind: 'door' | 'venue' | 'vault' | 'contact' | 'service_station';
+  kind: 'door' | 'venue' | 'vault' | 'contact' | 'service_station' | 'interactable';
   id: string;
   label: string;
   isOpen?: boolean;
   venueKind?: VenueKind;
   serviceKind?: 'fuel_station' | 'garage';
+  interactKind?: InteractableKind;
+  costCredits?: number;
 }
 
 export interface HudSnapshot {
@@ -302,6 +361,7 @@ export interface HudSnapshot {
   climbing: boolean;
   swimming: boolean;
   rolling: boolean;
+  aiming: boolean;
   meleeComboStage: number;
   credits: number;
   score: number;
@@ -315,6 +375,13 @@ export interface HudSnapshot {
   searchCenterZ: number | null;
   searchRadius: number;
   searchRemainingSec: number;
+  searchIntensity: number;
+  policeWithdrawing: boolean;
+  stealthStatus: StealthStatusSnapshot;
+  arrestStage: ArrestStage;
+  arrestProgress: number;
+  canSurrender: boolean;
+  prisonState: PrisonStatusSnapshot;
   district: string;
   activeWeapon: WeaponId;
   unlockedWeapons: WeaponId[];
@@ -332,6 +399,8 @@ export interface HudSnapshot {
   boostCharge: number;
   nearbyVehicleName: string | null;
   nearbyPrompt: PromptContext | null;
+  activeInteraction: ActiveInteractionSnapshot | null;
+  outfitName: string;
   activeVenue: VenueKind | null;
   activeVenueName: string | null;
   insideVenue: VenueKind | null;

@@ -1,6 +1,17 @@
 import * as THREE from 'three';
+import {
+  yawTowardPoint,
+  type HandInteractionProp,
+  type PlayerOutfitSpec,
+  type WorldInteractable,
+} from './interactionSystem';
 import type { EnemyKind, EnterableVenueDef, VehicleKind, WeaponId } from './types';
-import type { BuildingFootprint } from './worldData';
+import type {
+  BuildingFootprint,
+  HidingSpotDef,
+  RooftopElevatorSpec,
+  UndergroundZoneDef,
+} from './worldData';
 import {
   AIRPORT_ZONE,
   CENTRAL_PARK_ZONE,
@@ -39,6 +50,18 @@ function getFabricTex(hexNum: number): THREE.CanvasTexture {
   return tex;
 }
 
+export interface HumanoidInteractionProps {
+  leftDumbbell: THREE.Group;
+  rightDumbbell: THREE.Group;
+  barbell: THREE.Group;
+  foodPlate: THREE.Group;
+  chaiCup: THREE.Group;
+  drinkCan: THREE.Group;
+  phoneHandset: THREE.Group;
+  fuelNozzle: THREE.Group;
+  garageWrench: THREE.Group;
+}
+
 export interface HumanoidRig {
   root: THREE.Group;
   pelvisGroup: THREE.Group;
@@ -53,6 +76,11 @@ export interface HumanoidRig {
   rightLeg: THREE.Group;
   rightKnee: THREE.Group;
   visorMat: THREE.MeshStandardMaterial;
+  jacketMat: THREE.MeshStandardMaterial;
+  shirtMat: THREE.MeshStandardMaterial;
+  accentMat: THREE.MeshStandardMaterial;
+  armorMat: THREE.MeshStandardMaterial;
+  pantsMat: THREE.MeshStandardMaterial;
   mouthMesh: THREE.Mesh;
   eyelids: THREE.Mesh[];
   witnessMarker: THREE.Mesh;
@@ -63,6 +91,7 @@ export interface HumanoidRig {
   rightKnuckle: THREE.Mesh;
   muzzleFlash: THREE.Mesh;
   muzzleAnchor: THREE.Object3D;
+  interactionProps: HumanoidInteractionProps;
 }
 
 export type PlayerRig = HumanoidRig;
@@ -900,6 +929,139 @@ function buildArticulatedHumanoid(
   const rightLegObj = makeLeg(-1);
   pelvisGroup.add(leftLegObj.hipPivot, rightLegObj.hipPivot);
 
+  // Phase 7 handheld physical interaction props mounted to wrists
+  const makeDumbbellProp = () => {
+    const g = new THREE.Group();
+    const steel = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.85, roughness: 0.25 });
+    const plate = new THREE.MeshStandardMaterial({ color: 0x0f172a, emissive: 0x38bdf8, emissiveIntensity: 0.35, metalness: 0.7, roughness: 0.3 });
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.24, 8), steel);
+    bar.rotation.z = Math.PI / 2;
+    const p1 = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 0.045, 10), plate);
+    p1.rotation.z = Math.PI / 2;
+    p1.position.x = -0.11;
+    const p2 = p1.clone();
+    p2.position.x = 0.11;
+    g.add(bar, p1, p2);
+    g.position.set(0, -0.27, 0.03);
+    g.visible = false;
+    return g;
+  };
+
+  const leftDumbbell = makeDumbbellProp();
+  left.elbowPivot.add(leftDumbbell);
+  const rightDumbbell = makeDumbbellProp();
+  right.elbowPivot.add(rightDumbbell);
+
+  // Two-handed olympic barbell mounted to right hand wrist when deadlifting/lifting
+  const barbell = new THREE.Group();
+  const bbMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.9, roughness: 0.2 });
+  const bbPlateMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, emissive: 0x0284c7, emissiveIntensity: 0.5, metalness: 0.7 });
+  const bbShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 1.45, 10), bbMat);
+  bbShaft.rotation.z = Math.PI / 2;
+  barbell.add(bbShaft);
+  for (const bx of [-0.62, 0.62]) {
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.07, 14), bbPlateMat);
+    disc.rotation.z = Math.PI / 2;
+    disc.position.x = bx;
+    barbell.add(disc);
+  }
+  barbell.position.set(0.24, -0.28, 0.06);
+  barbell.visible = false;
+  right.elbowPivot.add(barbell);
+
+  // Brass / steel snack thali held in left hand while eating
+  const foodPlate = new THREE.Group();
+  const tray = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.14, 0.12, 0.022, 14),
+    new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.78, roughness: 0.25 }),
+  );
+  const samosa = new THREE.Mesh(
+    new THREE.ConeGeometry(0.045, 0.07, 4),
+    new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.7 }),
+  );
+  samosa.position.set(0.03, 0.035, 0.02);
+  const curry = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.045, 0.042, 0.028, 10),
+    new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.4 }),
+  );
+  curry.position.set(-0.045, 0.022, -0.02);
+  foodPlate.add(tray, samosa, curry);
+  foodPlate.position.set(0, -0.26, 0.09);
+  foodPlate.visible = false;
+  left.elbowPivot.add(foodPlate);
+
+  // Steaming Kulhad Masala Chai cup held in right hand
+  const chaiCup = new THREE.Group();
+  const cup = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.04, 0.028, 0.085, 10),
+    new THREE.MeshStandardMaterial({ color: 0x9a3412, roughness: 0.85 }),
+  );
+  const teaTop = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.036, 0.036, 0.01, 10),
+    new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.35 }),
+  );
+  teaTop.position.y = 0.038;
+  chaiCup.add(cup, teaTop);
+  chaiCup.position.set(0, -0.27, 0.045);
+  chaiCup.visible = false;
+  right.elbowPivot.add(chaiCup);
+
+  // Chilled Cyber-Cola can from vending machine
+  const drinkCan = new THREE.Group();
+  const canBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.032, 0.032, 0.11, 10),
+    new THREE.MeshStandardMaterial({ color: 0x06b6d4, emissive: 0x0891b2, emissiveIntensity: 0.65, metalness: 0.65 }),
+  );
+  drinkCan.add(canBody);
+  drinkCan.position.set(0, -0.27, 0.045);
+  drinkCan.visible = false;
+  right.elbowPivot.add(drinkCan);
+
+  // Intercom / Payphone handset
+  const phoneHandset = new THREE.Group();
+  const phoneMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.65, roughness: 0.3 });
+  const grip = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.15, 0.032), phoneMat);
+  const earCap = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.042, 0.048), accentMat);
+  earCap.position.set(0, 0.065, 0.02);
+  const micCap = earCap.clone();
+  micCap.position.set(0, -0.065, 0.02);
+  phoneHandset.add(grip, earCap, micCap);
+  phoneHandset.position.set(-0.02, -0.26, 0.04);
+  phoneHandset.rotation.x = 0.2;
+  phoneHandset.visible = false;
+  right.elbowPivot.add(phoneHandset);
+
+  // Fuel pump nozzle
+  const fuelNozzle = new THREE.Group();
+  const nozBody = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.12, 0.16), armorMat);
+  const nozSpout = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.015, 0.018, 0.22, 8),
+    new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.8 }),
+  );
+  nozSpout.rotation.x = Math.PI / 2 + 0.35;
+  nozSpout.position.set(0, 0.02, 0.16);
+  fuelNozzle.add(nozBody, nozSpout);
+  fuelNozzle.position.set(0, -0.27, 0.06);
+  fuelNozzle.visible = false;
+  right.elbowPivot.add(fuelNozzle);
+
+  // Garage cyber-wrench / plasma welder
+  const garageWrench = new THREE.Group();
+  const wrenchHandle = new THREE.Mesh(
+    new THREE.BoxGeometry(0.036, 0.036, 0.32),
+    new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.88, roughness: 0.22 }),
+  );
+  wrenchHandle.position.z = 0.14;
+  const wrenchTip = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.042, 0),
+    new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x22d3ee, emissiveIntensity: 2.0 }),
+  );
+  wrenchTip.position.z = 0.31;
+  garageWrench.add(wrenchHandle, wrenchTip);
+  garageWrench.position.set(0, -0.27, 0.04);
+  garageWrench.visible = false;
+  right.elbowPivot.add(garageWrench);
+
   return {
     root,
     pelvisGroup,
@@ -914,6 +1076,11 @@ function buildArticulatedHumanoid(
     rightLeg: rightLegObj.hipPivot,
     rightKnee: rightLegObj.kneePivot,
     visorMat,
+    jacketMat,
+    shirtMat,
+    accentMat,
+    armorMat,
+    pantsMat,
     mouthMesh,
     eyelids,
     witnessMarker,
@@ -924,6 +1091,17 @@ function buildArticulatedHumanoid(
     rightKnuckle: right.knuckle,
     muzzleFlash,
     muzzleAnchor,
+    interactionProps: {
+      leftDumbbell,
+      rightDumbbell,
+      barbell,
+      foodPlate,
+      chaiCup,
+      drinkCan,
+      phoneHandset,
+      fuelNozzle,
+      garageWrench,
+    },
   };
 }
 
@@ -1003,6 +1181,45 @@ export function setPlayerRigWeapon(rig: HumanoidRig, weapon: WeaponId): void {
   rig.pistolMesh.visible = weapon === 'pistol';
   rig.rifleMesh.visible = weapon === 'rifle';
   rig.shotgunMesh.visible = weapon === 'shotgun';
+}
+
+export function setRigInteractionProp(
+  rig: HumanoidRig,
+  prop: HandInteractionProp,
+  restoreWeapon: WeaponId = 'fists',
+): void {
+  const ip = rig.interactionProps;
+  ip.leftDumbbell.visible = prop === 'dumbbells';
+  ip.rightDumbbell.visible = prop === 'dumbbells';
+  ip.barbell.visible = prop === 'barbell';
+  ip.foodPlate.visible = prop === 'food_plate';
+  ip.chaiCup.visible = prop === 'chai_cup';
+  ip.drinkCan.visible = prop === 'drink_can';
+  ip.phoneHandset.visible = prop === 'phone';
+  ip.fuelNozzle.visible = prop === 'nozzle';
+  ip.garageWrench.visible = prop === 'wrench';
+
+  if (prop === 'none') {
+    setPlayerRigWeapon(rig, restoreWeapon);
+  } else {
+    rig.leftKnuckle.visible = false;
+    rig.rightKnuckle.visible = false;
+    rig.pistolMesh.visible = false;
+    rig.rifleMesh.visible = false;
+    rig.shotgunMesh.visible = false;
+  }
+}
+
+export function applyPlayerOutfit(rig: HumanoidRig, outfit: PlayerOutfitSpec): void {
+  rig.jacketMat.map = getFabricTex(outfit.jacket);
+  rig.jacketMat.needsUpdate = true;
+  rig.shirtMat.map = getFabricTex(outfit.shirt);
+  rig.shirtMat.needsUpdate = true;
+  rig.pantsMat.map = getFabricTex(outfit.pants);
+  rig.pantsMat.needsUpdate = true;
+  rig.armorMat.color.setHex(outfit.armor);
+  rig.accentMat.color.setHex(outfit.accent);
+  rig.accentMat.emissive.setHex(outfit.accent);
 }
 
 export interface VehicleRig {
@@ -2187,28 +2404,101 @@ export function createBuildingGroup(
     group.add(canopy);
   } else if (b.style === 'prison') {
     const concreteMat = new THREE.MeshStandardMaterial({ color: 0x333945, roughness: 0.88, metalness: 0.12 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.4, metalness: 0.72 });
     const searchGlowMat = new THREE.MeshStandardMaterial({
       color: 0xf97316,
       emissive: 0xea580c,
       emissiveIntensity: 1.7,
     });
+    const cyanTermMat = new THREE.MeshStandardMaterial({
+      color: 0x22d3ee,
+      emissive: 0x06b6d4,
+      emissiveIntensity: 1.8,
+    });
 
-    // Perimeter Fortress Wall + Central Cellblock
-    const cellBlock = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.62, b.h, b.d * 0.56), concreteMat);
-    cellBlock.position.y = b.h * 0.5;
-    cellBlock.castShadow = true;
-    group.add(cellBlock);
+    if (b.id === 'civic_prison') {
+      // Open-courtyard Kala Pani Correctional Compound
+      const floor = new THREE.Mesh(
+        new THREE.BoxGeometry(b.w - 0.8, 0.14, b.d - 0.8),
+        new THREE.MeshStandardMaterial({ color: 0x1e2430, roughness: 0.92 }),
+      );
+      floor.position.y = 0.07;
+      floor.receiveShadow = true;
+      group.add(floor);
 
-    const wallH = 5.4;
-    const frontWall = new THREE.Mesh(new THREE.BoxGeometry(b.w, wallH, 0.8), concreteMat);
-    frontWall.position.set(0, wallH * 0.5, b.d * 0.5 - 0.4);
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(b.w, wallH, 0.8), concreteMat);
-    backWall.position.set(0, wallH * 0.5, -b.d * 0.5 + 0.4);
-    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.8, wallH, b.d - 1.6), concreteMat);
-    leftWall.position.set(-b.w * 0.5 + 0.4, wallH * 0.5, 0);
-    const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.8, wallH, b.d - 1.6), concreteMat);
-    rightWall.position.set(b.w * 0.5 - 0.4, wallH * 0.5, 0);
-    group.add(frontWall, backWall, leftWall, rightWall);
+      const wallH = 5.8;
+      const backWall = new THREE.Mesh(new THREE.BoxGeometry(b.w, wallH, 0.8), concreteMat);
+      backWall.position.set(0, wallH * 0.5, -b.d * 0.5 + 0.4);
+      const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.8, wallH, b.d - 1.6), concreteMat);
+      leftWall.position.set(-b.w * 0.5 + 0.4, wallH * 0.5, 0);
+      const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.8, wallH, b.d - 1.6), concreteMat);
+      rightWall.position.set(b.w * 0.5 - 0.4, wallH * 0.5, 0);
+      const southWingW = (b.w - 4.2) * 0.5;
+      const southLeftWall = new THREE.Mesh(new THREE.BoxGeometry(southWingW, wallH, 0.8), concreteMat);
+      southLeftWall.position.set(-2.1 - southWingW * 0.5, wallH * 0.5, b.d * 0.5 - 0.4);
+      const southRightWall = new THREE.Mesh(new THREE.BoxGeometry(southWingW, wallH, 0.8), concreteMat);
+      southRightWall.position.set(2.1 + southWingW * 0.5, wallH * 0.5, b.d * 0.5 - 0.4);
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(4.6, 1.0, 0.95), concreteMat);
+      lintel.position.set(0, wallH - 0.5, b.d * 0.5 - 0.4);
+      group.add(backWall, leftWall, rightWall, southLeftWall, southRightWall, lintel);
+
+      // Detention cell corner block & bars (-6.5, -5.2)
+      const cellRoom = new THREE.Mesh(new THREE.BoxGeometry(6.8, 4.0, 4.4), concreteMat);
+      cellRoom.position.set(-6.5, 2.0, -5.2);
+      cellRoom.castShadow = true;
+      group.add(cellRoom);
+
+      // Prison Cot along west courtyard wall (-10.1, 1.8)
+      const cotFrame = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.45, 2.5), steelMat);
+      cotFrame.position.set(-10.1, 0.25, 1.8);
+      const mattress = new THREE.Mesh(
+        new THREE.BoxGeometry(1.25, 0.22, 2.3),
+        new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.85 }),
+      );
+      mattress.position.set(-10.1, 0.56, 1.8);
+      group.add(cotFrame, mattress);
+
+      // Warden Security Terminal on east wall (10.1, -2.0)
+      const termDesk = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.05, 1.8), concreteMat);
+      termDesk.position.set(10.1, 0.52, -2.0);
+      const termScreen = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.72, 1.25), cyanTermMat);
+      termScreen.position.set(9.8, 1.4, -2.0);
+      group.add(termDesk, termScreen);
+
+      // Bail & Release Kiosk near SE gatehouse (8.8, 5.5)
+      const bailBody = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.8, 1.1), steelMat);
+      bailBody.position.set(8.8, 0.9, 5.5);
+      const bailPanel = new THREE.Mesh(
+        new THREE.BoxGeometry(0.85, 0.65, 0.12),
+        new THREE.MeshStandardMaterial({ color: 0xfbbf24, emissive: 0xd97706, emissiveIntensity: 1.5 }),
+      );
+      bailPanel.position.set(8.8, 1.32, 6.08);
+      group.add(bailBody, bailPanel);
+
+      // Confiscated Weapons Evidence Locker near SW gatehouse (-9.5, 5.5)
+      const locker = new THREE.Mesh(new THREE.BoxGeometry(1.6, 2.0, 0.9), steelMat);
+      locker.position.set(-9.5, 1.0, 5.5);
+      const lockerBadge = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.2, 0.08), searchGlowMat);
+      lockerBadge.position.set(-9.5, 1.55, 5.98);
+      group.add(locker, lockerBadge);
+    } else {
+      // Solid fortress cellblock for distant outer prison
+      const cellBlock = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.62, b.h, b.d * 0.56), concreteMat);
+      cellBlock.position.y = b.h * 0.5;
+      cellBlock.castShadow = true;
+      group.add(cellBlock);
+
+      const wallH = 5.4;
+      const frontWall = new THREE.Mesh(new THREE.BoxGeometry(b.w, wallH, 0.8), concreteMat);
+      frontWall.position.set(0, wallH * 0.5, b.d * 0.5 - 0.4);
+      const backWall = new THREE.Mesh(new THREE.BoxGeometry(b.w, wallH, 0.8), concreteMat);
+      backWall.position.set(0, wallH * 0.5, -b.d * 0.5 + 0.4);
+      const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.8, wallH, b.d - 1.6), concreteMat);
+      leftWall.position.set(-b.w * 0.5 + 0.4, wallH * 0.5, 0);
+      const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.8, wallH, b.d - 1.6), concreteMat);
+      rightWall.position.set(b.w * 0.5 - 0.4, wallH * 0.5, 0);
+      group.add(frontWall, backWall, leftWall, rightWall);
+    }
 
     // 4 Corner Guard Watchtowers
     for (const sx of [-1, 1]) {
@@ -3163,6 +3453,14 @@ export interface EnterableVenueInstance {
   doorPivot: THREE.Group;
   wallMeshes: THREE.Object3D[];
   animatedProps: THREE.Object3D[];
+  venueInteractables: WorldInteractable[];
+  benchBarGroup?: THREE.Group;
+  cableBarGroup?: THREE.Group;
+  cableStackGroup?: THREE.Group;
+  treadmillRoller?: THREE.Mesh;
+  wardrobeLeftDoor?: THREE.Group;
+  wardrobeRightDoor?: THREE.Group;
+  showerSprayGroup?: THREE.Group;
 }
 
 /**
@@ -3321,6 +3619,15 @@ export function createEnterableVenueGroup(
     group.add(npc.root);
   };
 
+  const venueInteractables: WorldInteractable[] = [];
+  let benchBarGroup: THREE.Group | undefined;
+  let cableBarGroup: THREE.Group | undefined;
+  let cableStackGroup: THREE.Group | undefined;
+  let treadmillRoller: THREE.Mesh | undefined;
+  let wardrobeLeftDoor: THREE.Group | undefined;
+  let wardrobeRightDoor: THREE.Group | undefined;
+  let showerSprayGroup: THREE.Group | undefined;
+
   if (v.kind === 'weapon_shop') {
     const counter = new THREE.Mesh(new THREE.BoxGeometry(5.6, 1.05, 1.15), metalMat);
     counter.position.set(0, 0.65, insideSign * 2.1);
@@ -3329,6 +3636,12 @@ export function createEnterableVenueGroup(
     const counterTop = new THREE.Mesh(new THREE.BoxGeometry(5.7, 0.08, 1.25), accentMat);
     counterTop.position.set(0, 1.2, insideSign * 2.1);
     group.add(counterTop);
+
+    // Waiting leather armchair inside Armory
+    const armChair = createArmchairGroup(woodMat, metalMat, accentMat);
+    armChair.position.set(3.8, 0.14, 0.4);
+    armChair.rotation.y = -Math.PI / 2;
+    group.add(armChair);
 
     // Back wall glowing weapon display rack
     const rack = new THREE.Mesh(new THREE.BoxGeometry(7.2, 2.4, 0.25), woodMat);
@@ -3358,26 +3671,124 @@ export function createEnterableVenueGroup(
       insideSign * 3.1,
       outSign > 0 ? 0 : Math.PI,
     );
-  } else if (v.kind === 'gym') {
-    // Bench press station
-    const bench = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.55, 2.4), woodMat);
-    bench.position.set(-2.6, 0.42, insideSign * 1.4);
-    group.add(bench);
 
-    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 2.4, 8), metalMat);
-    bar.rotation.z = Math.PI / 2;
-    bar.position.set(-2.6, 1.4, insideSign * 1.9);
-    group.add(bar);
-    for (const px of [-3.6, -1.6]) {
-      const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.14, 12), accentMat);
+    venueInteractables.push(
+      {
+        id: `${v.id}_shop_counter`,
+        kind: 'shop_counter',
+        label: 'Browse Shastra Armory Counter',
+        standX: v.x,
+        standY: 0.14,
+        standZ: v.z + insideSign * 0.9,
+        targetX: v.x,
+        targetZ: v.z + insideSign * 2.1,
+        facingYaw: yawTowardPoint(v.x, v.z + insideSign * 0.9, v.x, v.z + insideSign * 2.1),
+        detectRadius: 2.6,
+        durationSec: 0.65,
+        cancellable: false,
+        venueId: v.id,
+      },
+      {
+        id: `${v.id}_armchair`,
+        kind: 'sit_chair',
+        label: 'Sit in Armory Chair',
+        standX: v.x + 2.9,
+        standY: 0.14,
+        standZ: v.z + 0.4,
+        poseX: v.x + 3.8,
+        poseY: 0.14,
+        poseZ: v.z + 0.4,
+        targetX: v.x,
+        targetZ: v.z + 0.4,
+        facingYaw: -Math.PI / 2,
+        detectRadius: 2.1,
+        durationSec: 12,
+        cancellable: true,
+        venueId: v.id,
+      },
+    );
+  } else if (v.kind === 'gym') {
+    // 1. Bench Press Station (Left side, x=-3.4, z=-1.6)
+    const bench = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.52, 2.3), woodMat);
+    bench.position.set(-3.4, 0.4, -1.5);
+    group.add(bench);
+    for (const ux of [-4.1, -2.7]) {
+      const upright = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.25, 0.12), metalMat);
+      upright.position.set(ux, 0.76, -2.15);
+      group.add(upright);
+    }
+    benchBarGroup = new THREE.Group();
+    benchBarGroup.position.set(-3.4, 1.18, -2.05);
+    const benchBarMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 2.1, 8), metalMat);
+    benchBarMesh.rotation.z = Math.PI / 2;
+    benchBarGroup.add(benchBarMesh);
+    for (const px of [-0.92, 0.92]) {
+      const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.12, 12), accentMat);
       plate.rotation.z = Math.PI / 2;
-      plate.position.set(px, 1.4, insideSign * 1.9);
-      group.add(plate);
+      plate.position.x = px;
+      benchBarGroup.add(plate);
+    }
+    group.add(benchBarGroup);
+
+    // 2. Deadlift Barbell Station (Center back, x=-0.1, z=-2.9)
+    for (const px of [-0.75, 0.55]) {
+      const cradle = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.36, 0.4), metalMat);
+      cradle.position.set(px, 0.32, -2.9);
+      group.add(cradle);
+    }
+    const deadliftBar = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 1.8, 8), metalMat);
+    deadliftBar.rotation.z = Math.PI / 2;
+    deadliftBar.position.set(-0.1, 0.38, -2.9);
+    group.add(deadliftBar);
+    for (const px of [-0.85, 0.65]) {
+      const dlPlate = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.09, 12), accentMat);
+      dlPlate.rotation.z = Math.PI / 2;
+      dlPlate.position.set(px, 0.38, -2.9);
+      group.add(dlPlate);
     }
 
-    // Swinging heavy punching bag
+    // 3. Dumbbell Rack Station (Front-left wall, x=-3.6, z=2.0)
+    const rack = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.88, 0.65), metalMat);
+    rack.position.set(-3.6, 0.58, 2.2);
+    group.add(rack);
+    for (const dx of [-4.4, -3.6, -2.8]) {
+      const db = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.36, 8), accentMat);
+      db.rotation.z = Math.PI / 2;
+      db.position.set(dx, 1.08, 2.2);
+      group.add(db);
+    }
+
+    // 4. Cyber-Treadmill Station (Back-right, x=3.5, z=-2.2)
+    const tmDeck = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.22, 2.2), metalMat);
+    tmDeck.position.set(3.5, 0.25, -2.1);
+    treadmillRoller = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.92, 12), accentMat);
+    treadmillRoller.rotation.z = Math.PI / 2;
+    treadmillRoller.position.set(3.5, 0.31, -2.95);
+    const tmConsolePost = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.15, 0.18), metalMat);
+    tmConsolePost.position.set(3.5, 0.85, -3.05);
+    const tmScreen = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.42, 0.08), accentMat);
+    tmScreen.position.set(3.5, 1.38, -2.95);
+    group.add(tmDeck, treadmillRoller, tmConsolePost, tmScreen);
+
+    // 5. Cable Pulldown Exercise Machine (Front-right, x=3.6, z=1.9)
+    const machFrame = new THREE.Mesh(new THREE.BoxGeometry(1.25, 2.4, 1.15), metalMat);
+    machFrame.position.set(3.9, 1.34, 1.9);
+    const machSeat = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.48, 0.65), woodMat);
+    machSeat.position.set(3.05, 0.38, 1.9);
+    cableStackGroup = new THREE.Group();
+    cableStackGroup.position.set(3.9, 0.65, 1.9);
+    const stackBlock = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.55, 0.55), accentMat);
+    cableStackGroup.add(stackBlock);
+    cableBarGroup = new THREE.Group();
+    cableBarGroup.position.set(3.05, 2.1, 1.9);
+    const latBar = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.1, 8), metalMat);
+    latBar.rotation.x = Math.PI / 2;
+    cableBarGroup.add(latBar);
+    group.add(machFrame, machSeat, cableStackGroup, cableBarGroup);
+
+    // Swinging heavy punching bag (decorative prop at corner)
     const bagPivot = new THREE.Group();
-    bagPivot.position.set(2.8, 3.6, insideSign * 1.5);
+    bagPivot.position.set(1.6, 3.6, -2.9);
     const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.1, 6), metalMat);
     chain.position.y = -0.55;
     const bag = new THREE.Mesh(new THREE.CapsuleGeometry(0.34, 1.25, 6, 12), woodMat);
@@ -3385,11 +3796,6 @@ export function createEnterableVenueGroup(
     bagPivot.add(chain, bag);
     animatedProps.push(bagPivot);
     group.add(bagPivot);
-
-    // Dumbbell rack along back wall
-    const rack = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.9, 0.8), metalMat);
-    rack.position.set(0, 0.55, backZ - insideSign * 0.7);
-    group.add(rack);
 
     placeNpc(
       {
@@ -3402,34 +3808,167 @@ export function createEnterableVenueGroup(
         visor: 0x38bdf8,
         headwear: 'hair',
       },
+      -1.8,
+      -3.5,
       0,
-      insideSign * 2.4,
-      outSign > 0 ? 0 : Math.PI,
+    );
+
+    venueInteractables.push(
+      {
+        id: `${v.id}_bench_press`,
+        kind: 'gym_bench_press',
+        label: 'Bench Press (₹120 · +STR/+HP)',
+        standX: v.x - 2.2,
+        standY: 0.14,
+        standZ: v.z - 1.5,
+        poseX: v.x - 3.4,
+        poseY: 0.14,
+        poseZ: v.z - 1.6,
+        targetX: v.x - 3.4,
+        targetZ: v.z - 2.3,
+        facingYaw: 0,
+        detectRadius: 2.3,
+        durationSec: 4.2,
+        cancellable: false,
+        costCredits: 120,
+        exerciseId: 'iron_bench',
+        venueId: v.id,
+      },
+      {
+        id: `${v.id}_barbell`,
+        kind: 'gym_barbell',
+        label: 'Deadlift Barbell (₹110 · +2 STR)',
+        standX: v.x - 0.1,
+        standY: 0.14,
+        standZ: v.z - 2.0,
+        targetX: v.x - 0.1,
+        targetZ: v.z - 2.9,
+        facingYaw: Math.PI,
+        detectRadius: 2.2,
+        durationSec: 3.8,
+        cancellable: false,
+        costCredits: 110,
+        exerciseId: 'barbell_deadlift',
+        venueId: v.id,
+      },
+      {
+        id: `${v.id}_dumbbells`,
+        kind: 'gym_dumbbells',
+        label: 'Dumbbell Curls (₹60 · +STR/+STA)',
+        standX: v.x - 3.6,
+        standY: 0.14,
+        standZ: v.z + 1.15,
+        targetX: v.x - 3.6,
+        targetZ: v.z + 2.2,
+        facingYaw: 0,
+        detectRadius: 2.2,
+        durationSec: 3.6,
+        cancellable: false,
+        costCredits: 60,
+        exerciseId: 'dumbbells_curls',
+        venueId: v.id,
+      },
+      {
+        id: `${v.id}_treadmill`,
+        kind: 'gym_treadmill',
+        label: 'Sprint Treadmill (₹100 · +Speed/+STA)',
+        standX: v.x + 3.5,
+        standY: 0.14,
+        standZ: v.z - 0.75,
+        poseX: v.x + 3.5,
+        poseY: 0.14,
+        poseZ: v.z - 1.9,
+        targetX: v.x + 3.5,
+        targetZ: v.z - 3.0,
+        facingYaw: Math.PI,
+        detectRadius: 2.3,
+        durationSec: 3.8,
+        cancellable: false,
+        costCredits: 100,
+        exerciseId: 'sprint_treadmill',
+        venueId: v.id,
+      },
+      {
+        id: `${v.id}_machine`,
+        kind: 'gym_machine',
+        label: 'Cable Pulldown Machine (₹90 · +STR/+HP)',
+        standX: v.x + 2.1,
+        standY: 0.14,
+        standZ: v.z + 1.9,
+        poseX: v.x + 3.05,
+        poseY: 0.14,
+        poseZ: v.z + 1.9,
+        targetX: v.x + 3.9,
+        targetZ: v.z + 1.9,
+        facingYaw: -Math.PI / 2,
+        detectRadius: 2.3,
+        durationSec: 3.8,
+        cancellable: false,
+        costCredits: 90,
+        exerciseId: 'cable_pulldown',
+        venueId: v.id,
+      },
     );
   } else if (v.kind === 'food_store') {
-    // Serving counter + glowing Tandoor oven
+    // Serving counter + glowing Tandoor oven (insideSign = +1, back wall = +4.4)
     const counter = new THREE.Mesh(new THREE.BoxGeometry(5.6, 1.05, 1.2), woodMat);
-    counter.position.set(0, 0.65, insideSign * 2.0);
+    counter.position.set(0.4, 0.65, insideSign * 2.1);
     group.add(counter);
 
     const tandoor = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.75, 1.25, 14), metalMat);
-    tandoor.position.set(-2.2, 0.75, insideSign * 3.1);
+    tandoor.position.set(-3.4, 0.75, insideSign * 2.6);
     const embers = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.1, 12), accentMat);
-    embers.position.set(-2.2, 1.38, insideSign * 3.1);
+    embers.position.set(-3.4, 1.38, insideSign * 2.6);
     group.add(tandoor, embers);
 
-    // Brass Masala Kettle on counter
+    // Brass Masala Kettle & Samosa Tray on counter
     const kettle = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 0.48, 10), accentMat);
-    kettle.position.set(1.2, 1.42, insideSign * 2.0);
+    kettle.position.set(1.2, 1.42, insideSign * 2.1);
     group.add(kettle);
 
-    // Two dining tables
-    for (const tx of [-3.1, 3.1]) {
-      const top = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.85, 0.1, 12), woodMat);
-      top.position.set(tx, 0.92, -insideSign * 0.6);
+    // Two dining tables with physical chairs & food plates
+    for (const [tIdx, tx] of [
+      [0, -3.2],
+      [1, 3.2],
+    ] as [number, number][]) {
+      const tz = -insideSign * 1.1;
+      const top = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.85, 0.1, 14), woodMat);
+      top.position.set(tx, 0.92, tz);
       const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.18, 0.82, 8), metalMat);
-      leg.position.set(tx, 0.5, -insideSign * 0.6);
-      group.add(top, leg);
+      leg.position.set(tx, 0.5, tz);
+      const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.18, 0.04, 12), accentMat);
+      plate.position.set(tx + (tIdx === 0 ? -0.25 : 0.25), 0.99, tz);
+      group.add(top, leg, plate);
+
+      // Physical dining chair facing table
+      const chairX = tx + (tIdx === 0 ? -1.15 : 1.15);
+      const chairYaw = tIdx === 0 ? Math.PI / 2 : -Math.PI / 2;
+      const chair = createChairGroup(woodMat, metalMat);
+      chair.position.set(chairX, 0.14, tz);
+      chair.rotation.y = chairYaw;
+      group.add(chair);
+
+      const standOffset = tIdx === 0 ? 0.8 : -0.8;
+      venueInteractables.push({
+        id: `${v.id}_table_${tIdx}`,
+        kind: 'food_table',
+        label: tIdx === 0 ? 'Eat Cyber-Biryani Feast (₹160)' : 'Drink Bio-Lassi & Chai (₹110)',
+        standX: v.x + chairX + standOffset,
+        standY: 0.14,
+        standZ: v.z + tz,
+        poseX: v.x + chairX,
+        poseY: 0.14,
+        poseZ: v.z + tz,
+        targetX: v.x + tx,
+        targetZ: v.z + tz,
+        facingYaw: chairYaw,
+        detectRadius: 2.2,
+        durationSec: 4.0,
+        cancellable: false,
+        costCredits: tIdx === 0 ? 160 : 110,
+        foodId: tIdx === 0 ? 'royal_biryani' : 'mango_lassi',
+        venueId: v.id,
+      });
     }
 
     placeNpc(
@@ -3443,31 +3982,453 @@ export function createEnterableVenueGroup(
         visor: 0x0f172a,
         headwear: 'chef_hat',
       },
-      0,
+      0.4,
       insideSign * 3.1,
       outSign > 0 ? 0 : Math.PI,
     );
+
+    venueInteractables.push(
+      {
+        id: `${v.id}_counter`,
+        kind: 'food_counter',
+        label: 'Order Samosa Platter at Counter (₹85)',
+        standX: v.x + 0.4,
+        standY: 0.14,
+        standZ: v.z + insideSign * 0.9,
+        targetX: v.x + 0.4,
+        targetZ: v.z + insideSign * 2.1,
+        facingYaw: 0,
+        detectRadius: 2.3,
+        durationSec: 3.2,
+        cancellable: false,
+        costCredits: 85,
+        foodId: 'samosa_platter',
+        venueId: v.id,
+      },
+      {
+        id: `${v.id}_kitchen`,
+        kind: 'food_kitchen',
+        label: 'Taste Hot Tandoor Masala Chai (₹40)',
+        standX: v.x - 3.4,
+        standY: 0.14,
+        standZ: v.z + insideSign * 1.4,
+        targetX: v.x - 3.4,
+        targetZ: v.z + insideSign * 2.6,
+        facingYaw: 0,
+        detectRadius: 2.2,
+        durationSec: 3.0,
+        cancellable: false,
+        costCredits: 40,
+        foodId: 'masala_chai',
+        venueId: v.id,
+      },
+    );
   } else {
-    // Surya Niwas Safe House interior: Bed + Diwan Sofa + Holo-Mandala TV
-    const bedFrame = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.5, 3.2), woodMat);
+    // Surya Niwas Safe House interior: Bed + Sofa + Wardrobe + Shower + Computer Desk + Intercom Phone
+    const bedFrame = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.5, 3.0), woodMat);
     bedFrame.position.set(-3.2, 0.35, insideSign * 1.9);
-    const mattress = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.26, 2.95), accentMat);
+    const mattress = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.26, 2.75), accentMat);
     mattress.position.set(-3.2, 0.72, insideSign * 1.9);
-    const pillow = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.22, 0.6), new THREE.MeshStandardMaterial({ color: 0xf8fafc }));
+    const pillow = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.22, 0.55), new THREE.MeshStandardMaterial({ color: 0xf8fafc }));
     pillow.position.set(-3.2, 0.92, insideSign * 2.9);
     group.add(bedFrame, mattress, pillow);
 
     // Lounge Sofa + Coffee Table + Holo TV
-    const sofa = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.85, 1.1), metalMat);
+    const sofa = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.85, 1.05), metalMat);
     sofa.position.set(2.4, 0.55, insideSign * 2.3);
-    const table = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.45, 1.0), woodMat);
+    const sofaBack = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.65, 0.24), woodMat);
+    sofaBack.position.set(2.4, 1.05, insideSign * 2.72);
+    const table = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.45, 0.95), woodMat);
     table.position.set(2.4, 0.36, insideSign * 0.7);
     const holoTv = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.4, 0.12), accentMat);
     holoTv.position.set(2.4, 2.2, backZ - insideSign * 0.4);
-    group.add(sofa, table, holoTv);
+    group.add(sofa, sofaBack, table, holoTv);
+
+    // Glass Shower Stall (front-left corner x=-3.8, z=-1.8)
+    const showerTray = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.14, 1.7), metalMat);
+    showerTray.position.set(-3.9, 0.2, -1.8);
+    const showerGlass1 = new THREE.Mesh(new THREE.BoxGeometry(0.06, 2.4, 1.7), glassMat);
+    showerGlass1.position.set(-3.08, 1.4, -1.8);
+    const showerHead = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.08, 0.12, 10), accentMat);
+    showerHead.position.set(-3.9, 2.5, -1.8);
+    showerSprayGroup = new THREE.Group();
+    showerSprayGroup.position.set(-3.9, 1.45, -1.8);
+    const sprayMat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.65 });
+    for (let s = 0; s < 6; s++) {
+      const ang = (s / 6) * Math.PI * 2;
+      const drop = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 1.65, 6), sprayMat);
+      drop.position.set(Math.cos(ang) * 0.18, 0, Math.sin(ang) * 0.18);
+      showerSprayGroup.add(drop);
+    }
+    showerSprayGroup.visible = false;
+    group.add(showerTray, showerGlass1, showerHead, showerSprayGroup);
+
+    // Cyber-Wardrobe with Hinged Doors (x=-4.1, z=0.05)
+    const wardrobeBody = new THREE.Mesh(new THREE.BoxGeometry(1.15, 2.45, 1.55), woodMat);
+    wardrobeBody.position.set(-4.35, 1.36, -0.1);
+    wardrobeLeftDoor = new THREE.Group();
+    wardrobeLeftDoor.position.set(-3.76, 1.36, -0.82);
+    const wDoorLMesh = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.32, 0.72), accentMat);
+    wDoorLMesh.position.z = 0.36;
+    wardrobeLeftDoor.add(wDoorLMesh);
+    wardrobeRightDoor = new THREE.Group();
+    wardrobeRightDoor.position.set(-3.76, 1.36, 0.62);
+    const wDoorRMesh = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.32, 0.72), accentMat);
+    wDoorRMesh.position.z = -0.36;
+    wardrobeRightDoor.add(wDoorRMesh);
+    group.add(wardrobeBody, wardrobeLeftDoor, wardrobeRightDoor);
+
+    // Computer Desk + Holo Monitor + Chair (east side x=4.0, z=-1.3)
+    const desk = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.85, 2.1), woodMat);
+    desk.position.set(4.15, 0.56, -1.3);
+    const monitor = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.75, 1.25), accentMat);
+    monitor.position.set(4.35, 1.4, -1.3);
+    const deskChair = createChairGroup(woodMat, metalMat);
+    deskChair.position.set(3.25, 0.14, -1.3);
+    deskChair.rotation.y = Math.PI / 2;
+    group.add(desk, monitor, deskChair);
+
+    // Intercom Telephone Pedestal (x=2.2, z=-3.2)
+    const phoneStand = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.15, 0.6), metalMat);
+    phoneStand.position.set(2.2, 0.72, -3.2);
+    const phoneBody = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.2, 0.26), accentMat);
+    phoneBody.position.set(2.2, 1.38, -3.2);
+    group.add(phoneStand, phoneBody);
+
+    venueInteractables.push(
+      {
+        id: `${v.id}_bed`,
+        kind: 'bed',
+        label: 'Sleep in Bed (+8h, Full Restore & Clear Heat)',
+        standX: v.x - 1.65,
+        standY: 0.14,
+        standZ: v.z + 1.9,
+        poseX: v.x - 3.2,
+        poseY: 0.14,
+        poseZ: v.z + 1.9,
+        targetX: v.x - 3.2,
+        targetZ: v.z + 2.9,
+        facingYaw: Math.PI,
+        detectRadius: 2.3,
+        durationSec: 4.5,
+        cancellable: false,
+        venueId: v.id,
+      },
+      {
+        id: `${v.id}_sofa`,
+        kind: 'sit_sofa',
+        label: 'Sit on Lounge Sofa',
+        standX: v.x + 2.4,
+        standY: 0.14,
+        standZ: v.z + 1.4,
+        poseX: v.x + 2.4,
+        poseY: 0.14,
+        poseZ: v.z + 2.2,
+        targetX: v.x + 2.4,
+        targetZ: v.z - 2.0,
+        facingYaw: Math.PI,
+        detectRadius: 2.2,
+        durationSec: 12,
+        cancellable: true,
+        venueId: v.id,
+      },
+      {
+        id: `${v.id}_shower`,
+        kind: 'shower',
+        label: 'Take Refreshing Shower (+Stamina & +HP)',
+        standX: v.x - 2.55,
+        standY: 0.14,
+        standZ: v.z - 1.8,
+        poseX: v.x - 3.9,
+        poseY: 0.14,
+        poseZ: v.z - 1.8,
+        targetX: v.x - 3.9,
+        targetZ: v.z - 1.8,
+        facingYaw: Math.PI / 2,
+        detectRadius: 2.1,
+        durationSec: 3.4,
+        cancellable: false,
+        venueId: v.id,
+      },
+      {
+        id: `${v.id}_wardrobe`,
+        kind: 'wardrobe',
+        label: 'Change Outfit at Wardrobe',
+        standX: v.x - 2.95,
+        standY: 0.14,
+        standZ: v.z - 0.1,
+        targetX: v.x - 4.35,
+        targetZ: v.z - 0.1,
+        facingYaw: -Math.PI / 2,
+        detectRadius: 2.1,
+        durationSec: 2.6,
+        cancellable: false,
+        venueId: v.id,
+      },
+      {
+        id: `${v.id}_computer`,
+        kind: 'computer',
+        label: 'Use Safehouse Terminal (Intel & +₹150)',
+        standX: v.x + 2.45,
+        standY: 0.14,
+        standZ: v.z - 1.3,
+        poseX: v.x + 3.25,
+        poseY: 0.14,
+        poseZ: v.z - 1.3,
+        targetX: v.x + 4.35,
+        targetZ: v.z - 1.3,
+        facingYaw: Math.PI / 2,
+        detectRadius: 2.2,
+        durationSec: 10,
+        cancellable: true,
+        venueId: v.id,
+      },
+      {
+        id: `${v.id}_telephone`,
+        kind: 'telephone',
+        label: 'Call Kiran / Vehicle Valet',
+        standX: v.x + 2.2,
+        standY: 0.14,
+        standZ: v.z - 2.2,
+        targetX: v.x + 2.2,
+        targetZ: v.z - 3.2,
+        facingYaw: Math.PI,
+        detectRadius: 2.1,
+        durationSec: 3.2,
+        cancellable: false,
+        venueId: v.id,
+      },
+    );
   }
 
-  return { def: v, group, doorPivot, wallMeshes, animatedProps };
+  return {
+    def: v,
+    group,
+    doorPivot,
+    wallMeshes,
+    animatedProps,
+    venueInteractables,
+    benchBarGroup,
+    cableBarGroup,
+    cableStackGroup,
+    treadmillRoller,
+    wardrobeLeftDoor,
+    wardrobeRightDoor,
+    showerSprayGroup,
+  };
+}
+
+function createChairGroup(woodMat: THREE.Material, metalMat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.08, 0.54), woodMat);
+  seat.position.y = 0.46;
+  const back = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.56, 0.08), woodMat);
+  back.position.set(0, 0.76, -0.23);
+  g.add(seat, back);
+  for (const lx of [-0.22, 0.22]) {
+    for (const lz of [-0.21, 0.21]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.46, 6), metalMat);
+      leg.position.set(lx, 0.23, lz);
+      g.add(leg);
+    }
+  }
+  return g;
+}
+
+function createArmchairGroup(
+  woodMat: THREE.Material,
+  metalMat: THREE.Material,
+  accentMat: THREE.Material,
+): THREE.Group {
+  const g = new THREE.Group();
+  const base = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.46, 0.85), metalMat);
+  base.position.y = 0.26;
+  const back = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.58, 0.2), woodMat);
+  back.position.set(0, 0.65, -0.32);
+  for (const sx of [-0.38, 0.38]) {
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.35, 0.82), accentMat);
+    arm.position.set(sx, 0.52, 0);
+    g.add(arm);
+  }
+  g.add(base, back);
+  return g;
+}
+
+export function createAtmKioskProp(): THREE.Group {
+  const g = new THREE.Group();
+  const chassisMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.72, roughness: 0.3 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x059669, emissiveIntensity: 1.5 });
+  const screenMat = new THREE.MeshBasicMaterial({ color: 0x34d399 });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.95, 2.05, 0.75), chassisMat);
+  body.position.y = 1.025;
+  body.castShadow = true;
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.22, 0.85), trimMat);
+  visor.position.y = 1.98;
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.58, 0.45), screenMat);
+  screen.position.set(0, 1.38, 0.39);
+  const keypad = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.08, 0.28), chassisMat);
+  keypad.position.set(0, 1.02, 0.44);
+  keypad.rotation.x = 0.28;
+  g.add(body, visor, screen, keypad);
+  return g;
+}
+
+export function createVendingMachineProp(): THREE.Group {
+  const g = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.62, roughness: 0.35 });
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0x06b6d4, emissive: 0x0284c7, emissiveIntensity: 1.15 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xd97706, emissiveIntensity: 1.4 });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.2, 2.25, 0.9), bodyMat);
+  body.position.y = 1.125;
+  body.castShadow = true;
+  const frontGlass = new THREE.Mesh(new THREE.BoxGeometry(0.84, 1.25, 0.06), glassMat);
+  frontGlass.position.set(-0.08, 1.35, 0.46);
+  const slot = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.28, 0.08), trimMat);
+  slot.position.set(-0.08, 0.45, 0.46);
+  const coinPanel = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.85, 0.08), trimMat);
+  coinPanel.position.set(0.45, 1.25, 0.46);
+  g.add(body, frontGlass, slot, coinPanel);
+  return g;
+}
+
+export function createPayphoneProp(): THREE.Group {
+  const g = new THREE.Group();
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.78, roughness: 0.32 });
+  const hoodMat = new THREE.MeshStandardMaterial({ color: 0x2563eb, emissive: 0x1d4ed8, emissiveIntensity: 0.7 });
+  const post = new THREE.Mesh(new THREE.BoxGeometry(0.28, 1.95, 0.28), poleMat);
+  post.position.y = 0.975;
+  const hood = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.78, 0.62), hoodMat);
+  hood.position.set(0, 1.65, 0.14);
+  const handset = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.38, 0.1), poleMat);
+  handset.position.set(-0.14, 1.45, 0.36);
+  g.add(post, hood, handset);
+  return g;
+}
+
+export function createParkBenchProp(): THREE.Group {
+  const g = new THREE.Group();
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b3e21, roughness: 0.75 });
+  const ironMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.8, roughness: 0.35 });
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.1, 0.65), woodMat);
+  seat.position.set(0, 0.48, 0.04);
+  const back = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.5, 0.1), woodMat);
+  back.position.set(0, 0.82, -0.26);
+  back.rotation.x = -0.14;
+  g.add(seat, back);
+  for (const sx of [-0.88, 0.88]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.52, 0.62), ironMat);
+    leg.position.set(sx, 0.26, 0);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.24, 0.58), ironMat);
+    arm.position.set(sx, 0.64, 0);
+    g.add(leg, arm);
+  }
+  return g;
+}
+
+export function createBeachChairProp(): THREE.Group {
+  const g = new THREE.Group();
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.45, roughness: 0.4 });
+  const clothMat = new THREE.MeshStandardMaterial({ color: 0x06b6d4, roughness: 0.68 });
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.14, 1.45), frameMat);
+  frame.position.set(0, 0.35, 0.1);
+  const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.1, 1.25), clothMat);
+  cushion.position.set(0, 0.45, 0.12);
+  const backRest = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.68, 0.12), clothMat);
+  backRest.position.set(0, 0.72, -0.48);
+  backRest.rotation.x = -0.35;
+  g.add(frame, cushion, backRest);
+  return g;
+}
+
+export function createFuelDispenserProp(): THREE.Group {
+  const g = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.38, metalness: 0.45 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.7, roughness: 0.3 });
+  const screenMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
+  const base = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.25, 0.85), darkMat);
+  base.position.y = 0.125;
+  const pump = new THREE.Mesh(new THREE.BoxGeometry(0.86, 1.75, 0.56), bodyMat);
+  pump.position.y = 1.12;
+  const display = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.36), screenMat);
+  display.position.set(0, 1.45, 0.29);
+  const nozzleRest = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.45, 0.16), darkMat);
+  nozzleRest.position.set(0.5, 1.18, 0.12);
+  g.add(base, pump, display, nozzleRest);
+  return g;
+}
+
+export function createGarageWelderProp(): THREE.Group {
+  const g = new THREE.Group();
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.8, roughness: 0.3 });
+  const cyanGlow = new THREE.MeshStandardMaterial({ color: 0x22d3ee, emissive: 0x06b6d4, emissiveIntensity: 1.8 });
+  const cart = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.35, 0.75), steelMat);
+  cart.position.y = 0.68;
+  const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 1.25, 10), cyanGlow);
+  tank.position.set(-0.28, 1.15, -0.1);
+  const monitor = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.42, 0.12), cyanGlow);
+  monitor.position.set(0.18, 1.55, 0.25);
+  g.add(cart, tank, monitor);
+  return g;
+}
+
+export function createRooftopElevatorProp(spec: RooftopElevatorSpec): {
+  group: THREE.Group;
+  cabinGroup: THREE.Group;
+} {
+  const group = new THREE.Group();
+  group.position.set(spec.shaftX, 0, spec.shaftZ);
+
+  const height = spec.roofY + 2.8;
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.85, roughness: 0.26 });
+  const neonMat = new THREE.MeshStandardMaterial({ color: 0x22d3ee, emissive: 0x06b6d4, emissiveIntensity: 1.9 });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0ea5e9,
+    transparent: true,
+    opacity: 0.34,
+    roughness: 0.08,
+    metalness: 0.2,
+  });
+
+  // 4 corner structural guide columns from ground to roof
+  for (const sx of [-1.25, 1.25]) {
+    for (const sz of [-1.25, 1.25]) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.18, height, 0.18), steelMat);
+      col.position.set(sx, height * 0.5, sz);
+      group.add(col);
+    }
+  }
+  const topCrown = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.35, 2.8), neonMat);
+  topCrown.position.y = height;
+  group.add(topCrown);
+
+  // Side glass shaft walls
+  for (const sx of [-1.25, 1.25]) {
+    const pane = new THREE.Mesh(new THREE.BoxGeometry(0.06, height - 2.6, 2.4), glassMat);
+    pane.position.set(sx, (height - 2.6) * 0.5 + 2.6, 0);
+    group.add(pane);
+  }
+
+  // Rooftop skybridge connecting elevator landing at roofY cleanly to the building roof deck
+  const bridgeDirZ = -spec.doorDirZ;
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.35, 4.4), steelMat);
+  bridge.position.set(0, spec.roofY - 0.175, bridgeDirZ * 2.2);
+  const bridgeRailGlow = new THREE.Mesh(new THREE.BoxGeometry(3.3, 0.14, 4.4), neonMat);
+  bridgeRailGlow.position.set(0, spec.roofY + 0.05, bridgeDirZ * 2.2);
+  group.add(bridge, bridgeRailGlow);
+
+  // Moving Glass & Neon Elevator Cabin
+  const cabinGroup = new THREE.Group();
+  cabinGroup.position.set(0, spec.groundY, 0);
+  const cabinFloor = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.18, 2.35), steelMat);
+  cabinFloor.position.y = 0.09;
+  const cabinRoof = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.18, 2.35), neonMat);
+  cabinRoof.position.y = 2.55;
+  const cabinBack = new THREE.Mesh(new THREE.BoxGeometry(2.3, 2.35, 0.08), glassMat);
+  cabinBack.position.set(0, 1.32, bridgeDirZ * 1.12);
+  cabinGroup.add(cabinFloor, cabinRoof, cabinBack);
+  group.add(cabinGroup);
+
+  return { group, cabinGroup };
 }
 
 export function createStreetLampProp(): { group: THREE.Group; lampMat: THREE.MeshStandardMaterial } {
@@ -3931,6 +4892,141 @@ export function createFlyoverOverpass(f: FlyoverDef): THREE.Group {
 
   return g;
 }
+
+export function createPrisonGateProp(): {
+  group: THREE.Group;
+  gateLeaf: THREE.Group;
+  beaconMat: THREE.MeshStandardMaterial;
+} {
+  const group = new THREE.Group();
+  const gateLeaf = new THREE.Group();
+  const barMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.38, metalness: 0.78 });
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5, metalness: 0.65 });
+  const beaconMat = new THREE.MeshStandardMaterial({
+    color: 0xf97316,
+    emissive: 0xea580c,
+    emissiveIntensity: 1.8,
+  });
+
+  const topRail = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.22, 0.26), frameMat);
+  topRail.position.y = 4.6;
+  const botRail = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.22, 0.26), frameMat);
+  botRail.position.y = 0.2;
+  gateLeaf.add(topRail, botRail);
+
+  for (let i = -3; i <= 3; i++) {
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 4.4, 8), barMat);
+    bar.position.set(i * 0.54, 2.4, 0);
+    gateLeaf.add(bar);
+  }
+
+  const beacon = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.22, 0.28), beaconMat);
+  beacon.position.set(0, 4.95, 0);
+  group.add(gateLeaf, beacon);
+  return { group, gateLeaf, beaconMat };
+}
+
+export function createUndergroundTunnelProp(u: UndergroundZoneDef): THREE.Group {
+  const g = new THREE.Group();
+  g.position.set(u.x, 0, u.z);
+  const concreteMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85, metalness: 0.2 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.75, metalness: 0.3 });
+  const stripMat = new THREE.MeshStandardMaterial({
+    color: 0x22d3ee,
+    emissive: 0x06b6d4,
+    emissiveIntensity: 1.5,
+  });
+  const portalMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    emissive: 0xd97706,
+    emissiveIntensity: 1.3,
+  });
+
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(u.w, 0.55, u.d), roofMat);
+  roof.position.y = u.h;
+  roof.castShadow = true;
+  roof.receiveShadow = true;
+  g.add(roof);
+
+  if (u.axis === 'ns') {
+    for (const sx of [-1, 1]) {
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(0.75, u.h, u.d), concreteMat);
+      wall.position.set(sx * (u.w * 0.5 - 0.375), u.h * 0.5, 0);
+      wall.castShadow = true;
+      g.add(wall);
+    }
+    for (const sz of [-1, 1]) {
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(u.w - 1.2, 0.26, 0.45), portalMat);
+      lintel.position.set(0, u.h - 0.35, sz * (u.d * 0.5 - 0.22));
+      g.add(lintel);
+    }
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.12, u.d - 1.4), stripMat);
+    strip.position.set(0, u.h - 0.35, 0);
+    g.add(strip);
+  } else {
+    for (const sz of [-1, 1]) {
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(u.w, u.h, 0.75), concreteMat);
+      wall.position.set(0, u.h * 0.5, sz * (u.d * 0.5 - 0.375));
+      wall.castShadow = true;
+      g.add(wall);
+    }
+    for (const sx of [-1, 1]) {
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.26, u.d - 1.2), portalMat);
+      lintel.position.set(sx * (u.w * 0.5 - 0.22), u.h - 0.35, 0);
+      g.add(lintel);
+    }
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(u.w - 1.4, 0.12, 0.32), stripMat);
+    strip.position.set(0, u.h - 0.35, 0);
+    g.add(strip);
+  }
+
+  return g;
+}
+
+export function createHidingCoverProp(spot: HidingSpotDef): THREE.Group {
+  const g = new THREE.Group();
+  g.position.set(spot.x, spot.y, spot.z);
+
+  if (spot.kind === 'foliage') {
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.85 });
+    const darkLeafMat = new THREE.MeshStandardMaterial({ color: 0x14532d, roughness: 0.9 });
+    for (let i = 0; i < 6; i++) {
+      const ang = (i / 6) * Math.PI * 2;
+      const shrub = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.95 + (i % 2) * 0.25, 0),
+        i % 2 === 0 ? leafMat : darkLeafMat,
+      );
+      shrub.position.set(Math.cos(ang) * 1.45, 0.85, Math.sin(ang) * 1.45);
+      shrub.castShadow = true;
+      g.add(shrub);
+    }
+  } else if (spot.kind === 'rooftop_cover') {
+    const hvacMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.55, metalness: 0.6 });
+    const unit = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.5, 1.8), hvacMat);
+    unit.position.set(1.8, 0.75, 0);
+    unit.castShadow = true;
+    g.add(unit);
+  } else {
+    // Alley alcove / cargo container shadow nook
+    const binMat = new THREE.MeshStandardMaterial({
+      color: spot.kind === 'alcove' ? 0x0f766e : 0x334155,
+      roughness: 0.65,
+      metalness: 0.4,
+    });
+    const crate = new THREE.Mesh(new THREE.BoxGeometry(1.7, 1.35, 1.15), binMat);
+    crate.position.set(-1.6, 0.68, -1.2);
+    crate.castShadow = true;
+    const canopy = new THREE.Mesh(
+      new THREE.BoxGeometry(3.6, 0.14, 3.2),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.8 }),
+    );
+    canopy.position.set(0, 2.7, 0);
+    g.add(crate, canopy);
+  }
+
+  return g;
+}
+
 
 
 

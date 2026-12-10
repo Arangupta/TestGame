@@ -1,8 +1,10 @@
 import type {
+  ArrestStage,
   ColliderBox,
   CrimeSeverity,
   PoliceAiState,
   PoliceAlertStage,
+  StealthStatusSnapshot,
 } from './types';
 import type { SpatialHashGrid } from './spatialIndex';
 
@@ -18,10 +20,17 @@ export interface ProgressivePoliceState {
   lastKnownY: number;
   searchRadius: number;
   searchTimer: number; // seconds left in search mode before escape succeeds
+  maxSearchTimer: number; // initial timer for normalized searchIntensity
+  searchIntensity: number; // 0..1 gradually decreases as police lose the trail
+  withdrawing: boolean;
   timeSinceOffense: number;
   timeSinceVisual: number;
   hasVisualContact: boolean;
   minorCrimesCount: number;
+  flaggedVehicleId: string | null;
+  flaggedOutfitIndex: number;
+  disguiseUsed: boolean;
+  vehicleSwapUsed: boolean;
 }
 
 export function createInitialPoliceState(): ProgressivePoliceState {
@@ -35,10 +44,17 @@ export function createInitialPoliceState(): ProgressivePoliceState {
     lastKnownY: 0,
     searchRadius: 24,
     searchTimer: 0,
+    maxSearchTimer: 18,
+    searchIntensity: 0,
+    withdrawing: false,
     timeSinceOffense: 99,
     timeSinceVisual: 99,
     hasVisualContact: false,
     minorCrimesCount: 0,
+    flaggedVehicleId: null,
+    flaggedOutfitIndex: 0,
+    disguiseUsed: false,
+    vehicleSwapUsed: false,
   };
 }
 
@@ -158,10 +174,9 @@ export function starsFromHeat(heat: number): number {
 
 /**
  * Progressive Crime Handler:
- * - A SINGLE minor crime (e.g., punching empty air/prop, misfiring once, stealing empty parked car)
- *   raises `suspicion` (or starts a witness alert) WITHOUT immediately spawning police (stars stay 0).
+ * - A SINGLE minor crime builds suspicion without immediately spawning police.
  * - Repeated minor crimes, or witnessed/reported crimes, escalate to Investigation (1 star) then Pursuit.
- * - Severe crimes (murder, blowing up vehicle, shooting police) escalate directly to Pursuit.
+ * - Severe crimes escalate directly to Investigation/Pursuit depending on witness/police proximity.
  */
 export function registerCrimeOffense(
   state: ProgressivePoliceState,
@@ -173,10 +188,10 @@ export function registerCrimeOffense(
 ): ProgressivePoliceState {
   const next = { ...state };
   next.timeSinceOffense = 0;
+  next.withdrawing = false;
 
   if (severity === 'minor') {
     next.minorCrimesCount += 1;
-    // First minor crime alone builds suspicion & alerts witness rather than spawning SWAT/cops instantly
     if (next.stars === 0 && !hasWitnessOrPoliceNearby && next.minorCrimesCount <= 1) {
       next.suspicion = Math.min(85, next.suspicion + 45);
       next.stage = 'suspicious';
@@ -195,6 +210,8 @@ export function registerCrimeOffense(
       next.stage = next.hasVisualContact ? 'pursuit' : 'investigating';
       next.searchRadius = Math.max(next.searchRadius, 22 + next.stars * 5);
       next.searchTimer = Math.max(next.searchTimer, 14);
+      next.maxSearchTimer = Math.max(next.maxSearchTimer, next.searchTimer);
+      next.searchIntensity = 1;
     }
     return next;
   }
@@ -215,10 +232,12 @@ export function registerCrimeOffense(
     next.lastKnownZ = crimeZ;
     next.searchRadius = 24 + next.stars * 6;
     next.searchTimer = 16 + next.stars * 2;
+    next.maxSearchTimer = Math.max(next.maxSearchTimer, next.searchTimer);
+    next.searchIntensity = 1;
     return next;
   }
 
-  // Severe crime (homicide, police assault, explosion)
+  // Severe crime
   next.suspicion = 100;
   next.heat = Math.min(100, Math.max(24, next.heat + 32));
   next.stars = starsFromHeat(next.heat);
@@ -228,6 +247,8 @@ export function registerCrimeOffense(
   next.stage = hasWitnessOrPoliceNearby || next.hasVisualContact ? 'pursuit' : 'investigating';
   next.searchRadius = 26 + next.stars * 7;
   next.searchTimer = 20 + next.stars * 3;
+  next.maxSearchTimer = Math.max(next.maxSearchTimer, next.searchTimer);
+  next.searchIntensity = 1;
   return next;
 }
 
@@ -238,6 +259,7 @@ export function onWitnessReportedCrime(
   crimeZ: number,
 ): ProgressivePoliceState {
   const next = { ...state };
+  next.withdrawing = false;
   next.heat = Math.min(100, Math.max(16, next.heat + 18));
   next.stars = starsFromHeat(next.heat);
   next.lastKnownX = crimeX;
@@ -248,15 +270,11 @@ export function onWitnessReportedCrime(
   }
   next.searchRadius = Math.max(next.searchRadius, 24 + next.stars * 5);
   next.searchTimer = Math.max(next.searchTimer, 16);
+  next.maxSearchTimer = Math.max(next.maxSearchTimer, next.searchTimer);
+  next.searchIntensity = Math.max(next.searchIntensity, 0.9);
   return next;
 }
 
-/**
- * Fighting hostile Syndicate enemies (gunships, enforcers, drones, gang targets)
- * must NOT alert police. Police only respond when the player commits an actual
- * crime (harming civilians/police, hijacking vehicles, robbing vaults, or reckless
- * street gunfire with no hostile combat active).
- */
 export function shouldSuppressWeaponFireCrime(opts: {
   fightingHostileEnemies: boolean;
   recentEnemyCombat: boolean;
@@ -282,8 +300,13 @@ export function computeEscalatedPoliceResponse(
   stars: number,
   stage: PoliceAlertStage,
   playerAltitude: number,
+  searchIntensity = 1,
 ): PoliceDispatchPlan {
   if (stars <= 0 || stage === 'none' || stage === 'suspicious') {
+    return { groundPatrolCars: 0, footOfficers: 0, airInterceptors: 0, roadblocks: 0 };
+  }
+  // When search intensity drops very low during search termination, stop spawning reinforcements
+  if (stage === 'searching' && searchIntensity < 0.28) {
     return { groundPatrolCars: 0, footOfficers: 0, airInterceptors: 0, roadblocks: 0 };
   }
   const airborne = playerAltitude > 6.5;
@@ -327,12 +350,141 @@ export function computeEscalatedPoliceResponse(
   };
 }
 
+export interface StealthEvalInput {
+  insideBuilding: boolean;
+  inUndergroundArea: boolean;
+  inHidingSpot: boolean;
+  inAlley: boolean;
+  onRooftop: boolean;
+  discreetParking: boolean;
+  isCrouching: boolean;
+  vehicleSwapped: boolean;
+  outfitDisguised: boolean;
+}
+
+export interface StealthEvalResult extends StealthStatusSnapshot {
+  decayMultiplier: number;
+  hideAirUnits: boolean;
+}
+
+export function evaluatePlayerStealth(input: StealthEvalInput): StealthEvalResult {
+  let detectionMult = 1.0;
+  let decayMultiplier = 1.0;
+  let reason: string | null = null;
+  let concealed = false;
+
+  if (input.inUndergroundArea) {
+    concealed = true;
+    detectionMult *= 0.28;
+    decayMultiplier *= 2.05;
+    reason = 'Underground Cover';
+  } else if (input.insideBuilding) {
+    concealed = true;
+    detectionMult *= 0.34;
+    decayMultiplier *= 1.85;
+    reason = 'Inside Building';
+  } else if (input.inHidingSpot) {
+    concealed = true;
+    detectionMult *= 0.32;
+    decayMultiplier *= 1.9;
+    reason = 'Hiding Cover';
+  } else if (input.discreetParking) {
+    concealed = true;
+    detectionMult *= 0.45;
+    decayMultiplier *= 1.7;
+    reason = 'Discreet Parking';
+  } else if (input.onRooftop) {
+    concealed = true;
+    detectionMult *= 0.52;
+    decayMultiplier *= 1.5;
+    reason = 'Rooftop Escape';
+  } else if (input.inAlley) {
+    concealed = true;
+    detectionMult *= 0.56;
+    decayMultiplier *= 1.45;
+    reason = 'Alley Shadow';
+  }
+
+  if (input.isCrouching) {
+    detectionMult *= 0.62;
+    decayMultiplier *= 1.32;
+    if (!reason) reason = 'Low Profile';
+    concealed = true;
+  }
+
+  if (input.vehicleSwapped) {
+    detectionMult *= 0.6;
+    decayMultiplier *= 1.35;
+    if (!reason) reason = 'Vehicle Swapped';
+    concealed = true;
+  }
+
+  if (input.outfitDisguised) {
+    detectionMult *= 0.65;
+    decayMultiplier *= 1.3;
+    if (!reason) reason = 'Disguised';
+    concealed = true;
+  }
+
+  return {
+    concealed,
+    reason,
+    detectionMult: Math.max(0.2, Math.min(1, Number(detectionMult.toFixed(2)))),
+    disguised: input.outfitDisguised,
+    vehicleSwapped: input.vehicleSwapped,
+    decayMultiplier: Math.min(3.2, Number(decayMultiplier.toFixed(2))),
+    hideAirUnits: input.inUndergroundArea || input.insideBuilding,
+  };
+}
+
+export function notifyVehicleOrOutfitSwitch(
+  state: ProgressivePoliceState,
+  opts: {
+    newVehicleId?: string | null;
+    newOutfitIndex?: number;
+  },
+): { next: ProgressivePoliceState; triggered: boolean; kind: 'vehicle' | 'outfit' | null } {
+  if (state.stars <= 0 || state.hasVisualContact) {
+    return { next: state, triggered: false, kind: null };
+  }
+  const next = { ...state };
+  if (
+    opts.newVehicleId !== undefined &&
+    opts.newVehicleId !== null &&
+    opts.newVehicleId !== state.flaggedVehicleId &&
+    !state.vehicleSwapUsed
+  ) {
+    next.vehicleSwapUsed = true;
+    next.flaggedVehicleId = opts.newVehicleId;
+    next.searchTimer = Math.max(2.5, next.searchTimer * 0.58);
+    next.heat = Math.max(12, next.heat - 12);
+    next.stars = starsFromHeat(next.heat);
+    if (next.stage === 'pursuit') next.stage = 'searching';
+    return { next, triggered: true, kind: 'vehicle' };
+  }
+  if (
+    opts.newOutfitIndex !== undefined &&
+    opts.newOutfitIndex !== state.flaggedOutfitIndex &&
+    !state.disguiseUsed
+  ) {
+    next.disguiseUsed = true;
+    next.flaggedOutfitIndex = opts.newOutfitIndex;
+    next.searchTimer = Math.max(2.2, next.searchTimer * 0.55);
+    next.heat = Math.max(12, next.heat - 14);
+    next.stars = starsFromHeat(next.heat);
+    if (next.stage === 'pursuit') next.stage = 'searching';
+    return { next, triggered: true, kind: 'outfit' };
+  }
+  return { next: state, triggered: false, kind: null };
+}
+
 /**
- * Pure per-tick state transition for progressive police pursuit & escape:
+ * Pure per-tick state transition for progressive police pursuit, search decay, & termination:
  * - Updates visual contact tracking
  * - Transitions pursuit -> searching when LOS is lost for > 2.2s
- * - Decays search timer faster when player leaves the last-known search radius!
- * - Clears stars completely once search timer expires or player hides inside safehouse.
+ * - Gradually reduces searchIntensity & searchRadius as police fail to find new evidence
+ * - Accelerates termination when player uses hiding spots, underground areas, rooftops, alleys, or leaves search zone
+ * - Clears stars & triggers police withdrawal once search terminates
  */
 export function stepProgressivePoliceState(
   state: ProgressivePoliceState,
@@ -342,6 +494,7 @@ export function stepProgressivePoliceState(
   playerZ: number,
   anyPoliceHasVisual: boolean,
   playerCrouching: boolean,
+  stealthOpts?: { decayMultiplier?: number },
 ): ProgressivePoliceState {
   const next = { ...state };
   next.timeSinceOffense += dt;
@@ -349,6 +502,7 @@ export function stepProgressivePoliceState(
 
   // Pre-star suspicion decays quietly if player behaves
   if (next.stars === 0) {
+    next.searchIntensity = 0;
     if (next.timeSinceOffense > 5) {
       next.suspicion = Math.max(0, next.suspicion - dt * 14);
       if (next.suspicion <= 1) {
@@ -367,7 +521,11 @@ export function stepProgressivePoliceState(
     next.lastKnownY = playerY;
     next.lastKnownZ = playerZ;
     next.stage = 'pursuit';
-    next.searchTimer = 14 + next.stars * 2.5;
+    const maxDuration = 14 + next.stars * 2.5;
+    next.searchTimer = maxDuration;
+    next.maxSearchTimer = maxDuration;
+    next.searchIntensity = 1;
+    next.withdrawing = false;
     next.searchRadius = 24 + next.stars * 6;
     return next;
   }
@@ -385,18 +543,34 @@ export function stepProgressivePoliceState(
         ? Math.hypot(playerX - next.lastKnownX, playerZ - next.lastKnownZ)
         : 999;
     const outsideZone = distFromLast > next.searchRadius;
-    const stealthBoost = playerCrouching ? 1.35 : 1.0;
-    const rate = (outsideZone ? 2.1 : 0.72) * stealthBoost;
+    const stealthBoost = stealthOpts?.decayMultiplier ?? (playerCrouching ? 1.35 : 1.0);
+    const rate = (outsideZone ? 2.15 : 0.78) * stealthBoost;
 
     next.searchTimer = Math.max(0, next.searchTimer - dt * rate);
-    if (next.searchTimer <= 0 && next.timeSinceOffense > 4) {
+    const denom = Math.max(1, next.maxSearchTimer);
+    next.searchIntensity = Math.max(0, Math.min(1, next.searchTimer / denom));
+    // Search zone narrows down gradually as search loses momentum
+    const baseRadius = 24 + next.stars * 6;
+    next.searchRadius = Math.max(12, baseRadius * (0.45 + 0.55 * next.searchIntensity));
+
+    // When search intensity gets low (<18%), police begin pulling back
+    if (next.searchIntensity <= 0.18) {
+      next.withdrawing = true;
+    }
+
+    if (next.searchTimer <= 0 && next.timeSinceOffense > 3.5) {
       next.heat = 0;
       next.suspicion = 0;
       next.stars = 0;
       next.stage = 'none';
+      next.searchIntensity = 0;
+      next.withdrawing = true;
       next.lastKnownX = null;
       next.lastKnownZ = null;
       next.minorCrimesCount = 0;
+      next.disguiseUsed = false;
+      next.vehicleSwapUsed = false;
+      next.flaggedVehicleId = null;
     }
   }
 
@@ -407,10 +581,74 @@ export function determineUnitAiState(
   globalStage: PoliceAlertStage,
   unitSeesPlayer: boolean,
   isRoadblockUnit: boolean,
+  withdrawing = false,
 ): PoliceAiState {
+  if (withdrawing) return 'withdraw';
   if (globalStage === 'none' || globalStage === 'suspicious') return 'patrol';
   if (isRoadblockUnit && !unitSeesPlayer) return 'roadblock';
   if (unitSeesPlayer) return 'pursue';
   if (globalStage === 'investigating') return 'investigate';
   return 'search';
+}
+
+export function computeArrestBailCost(stars: number): number {
+  return Math.max(100, Math.round(stars) * 160);
+}
+
+export function computePrisonSentenceSec(stars: number): number {
+  return 14 + Math.max(1, Math.round(stars)) * 4;
+}
+
+export function stepArrestProgress(
+  currentProgress: number,
+  dt: number,
+  opts: {
+    policeStars: number;
+    nearestOfficerDist: number;
+    officerHasLos: boolean;
+    playerSpeed: number;
+    playerHp: number;
+    maxHp: number;
+    inVehicle: boolean;
+    surrendering: boolean;
+  },
+): { progress: number; stage: ArrestStage; busted: boolean } {
+  if (opts.policeStars <= 0) {
+    return { progress: 0, stage: 'none', busted: false };
+  }
+
+  let next = currentProgress;
+  const lowHp = opts.playerHp <= opts.maxHp * 0.25;
+  const onFootCapture =
+    !opts.inVehicle &&
+    opts.officerHasLos &&
+    opts.nearestOfficerDist <= (lowHp ? 6.5 : 4.6) &&
+    opts.playerSpeed < 3.6;
+  const pinnedInVehicle =
+    opts.inVehicle &&
+    opts.officerHasLos &&
+    opts.nearestOfficerDist <= 6.2 &&
+    opts.playerSpeed < 2.2;
+
+  if (opts.surrendering && opts.nearestOfficerDist <= 26) {
+    next = Math.min(1, next + dt * 0.85);
+  } else if (onFootCapture) {
+    const rate = lowHp ? 0.65 : 0.46;
+    next = Math.min(1, next + dt * rate);
+  } else if (pinnedInVehicle) {
+    next = Math.min(1, next + dt * 0.36);
+  } else {
+    next = Math.max(0, next - dt * 0.7);
+  }
+
+  if (next >= 1) {
+    return { progress: 1, stage: 'busted', busted: true };
+  }
+  if (next >= 0.45) {
+    return { progress: next, stage: 'cuffing', busted: false };
+  }
+  if (next > 0.05) {
+    return { progress: next, stage: 'warning', busted: false };
+  }
+  return { progress: 0, stage: 'none', busted: false };
 }

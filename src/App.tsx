@@ -26,6 +26,7 @@ const INITIAL_HUD: HudSnapshot = {
   climbing: false,
   swimming: false,
   rolling: false,
+  aiming: false,
   meleeComboStage: 0,
   credits: 500,
   score: 0,
@@ -39,6 +40,26 @@ const INITIAL_HUD: HudSnapshot = {
   searchCenterZ: null,
   searchRadius: 0,
   searchRemainingSec: 0,
+  searchIntensity: 0,
+  policeWithdrawing: false,
+  stealthStatus: {
+    concealed: false,
+    reason: null,
+    detectionMult: 1,
+    disguised: false,
+    vehicleSwapped: false,
+  },
+  arrestStage: 'none',
+  arrestProgress: 0,
+  canSurrender: false,
+  prisonState: {
+    detained: false,
+    facilityName: 'Kala Pani Correctional',
+    sentenceRemainingSec: 0,
+    bailCost: 0,
+    gateUnlocked: false,
+    weaponsConfiscated: false,
+  },
   district: 'Chakra Plaza',
   activeWeapon: 'pistol',
   unlockedWeapons: ['fists', 'pistol', 'rifle'],
@@ -56,6 +77,8 @@ const INITIAL_HUD: HudSnapshot = {
   boostCharge: 100,
   nearbyVehicleName: null,
   nearbyPrompt: null,
+  activeInteraction: null,
+  outfitName: 'Courier Saffron',
   activeVenue: null,
   activeVenueName: null,
   insideVenue: null,
@@ -112,6 +135,7 @@ export default function App() {
   const engineRef = useRef<SuryaEngine | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [inventoryOpen, setInventoryOpen] = useState(false);
   const [webglError, setWebglError] = useState(false);
   const viewport = useViewportMetrics();
 
@@ -183,6 +207,7 @@ export default function App() {
   }, []);
 
   const handleOpenSettings = useCallback(() => {
+    setInventoryOpen(false);
     setSettingsOpen(true);
   }, []);
 
@@ -190,23 +215,46 @@ export default function App() {
     setSettingsOpen(false);
   }, []);
 
+  const handleOpenInventory = useCallback(() => {
+    setSettingsOpen(false);
+    setInventoryOpen(true);
+  }, []);
+
+  const handleCloseInventory = useCallback(() => {
+    setInventoryOpen(false);
+  }, []);
+
   const handleToggleCameraMode = useCallback(() => {
     engineRef.current?.toggleCameraMode();
   }, []);
 
   useEffect(() => {
-    engineRef.current?.setExternalModalOpen(settingsOpen);
-    if (!settingsOpen) return;
+    const modalOpen = settingsOpen || inventoryOpen;
+    engineRef.current?.setExternalModalOpen(modalOpen);
     const onKey = (e: KeyboardEvent) => {
-      if (e.code === 'Escape') {
+      if (modalOpen) {
+        if (e.code === 'Escape' || (inventoryOpen && e.code === 'KeyI')) {
+          e.preventDefault();
+          e.stopPropagation();
+          setSettingsOpen(false);
+          setInventoryOpen(false);
+        }
+        return;
+      }
+      if (
+        e.code === 'KeyI' &&
+        (hud.phase === 'playing' || hud.phase === 'paused') &&
+        !hud.activeVenue &&
+        !hud.activeInteraction
+      ) {
         e.preventDefault();
         e.stopPropagation();
-        setSettingsOpen(false);
+        setInventoryOpen(true);
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [settingsOpen]);
+  }, [settingsOpen, inventoryOpen, hud.phase, hud.activeVenue, hud.activeInteraction]);
 
   const handleUpdateSettings = useCallback((partial: Partial<GameSettings>) => {
     engineRef.current?.updateSettings(partial);
@@ -268,6 +316,10 @@ export default function App() {
     engineRef.current?.setVirtualFire(active);
   }, []);
 
+  const handleVirtualAim = useCallback((active: boolean) => {
+    engineRef.current?.setVirtualAim(active);
+  }, []);
+
   const handleTouchLookDelta = useCallback((dx: number, dy: number) => {
     engineRef.current?.addTouchLookDelta(dx, dy);
   }, []);
@@ -290,6 +342,14 @@ export default function App() {
     },
     [],
   );
+
+  const handleSurrender = useCallback(() => {
+    engineRef.current?.triggerSurrenderAction();
+  }, []);
+
+  const handlePayBail = useCallback(() => {
+    engineRef.current?.payPrisonBailAction();
+  }, []);
 
   return (
     <main className="relative w-screen h-[100dvh] overflow-hidden bg-[#090b14]">
@@ -315,9 +375,12 @@ export default function App() {
         <GameHud
           hud={hud}
           settingsOpen={settingsOpen}
+          inventoryOpen={inventoryOpen}
           isTouchDevice={viewport.isTouchDevice}
           isCompactPhone={viewport.isCompactPhone}
           isShortLandscape={viewport.isShortLandscape}
+          isTablet={viewport.isTablet}
+          viewportWidth={viewport.width}
           onStart={handleStart}
           onStartMission={handleStartMission}
           onStartFreeRoam={handleStartFreeRoam}
@@ -328,6 +391,8 @@ export default function App() {
           onTogglePause={handleTogglePause}
           onOpenSettings={handleOpenSettings}
           onCloseSettings={handleCloseSettings}
+          onOpenInventory={handleOpenInventory}
+          onCloseInventory={handleCloseInventory}
           onToggleCameraMode={handleToggleCameraMode}
           onUpdateSettings={handleUpdateSettings}
           onNextCutscene={handleNextCutscene}
@@ -344,11 +409,14 @@ export default function App() {
           onSelectWeapon={handleSelectWeapon}
           onVirtualMove={handleVirtualMove}
           onVirtualFire={handleVirtualFire}
+          onVirtualAim={handleVirtualAim}
           onTouchLookDelta={handleTouchLookDelta}
           onVirtualJump={handleVirtualJump}
           onVirtualRoll={handleVirtualRoll}
           onVirtualCrouch={handleVirtualCrouch}
           onVirtualVehicleControls={handleVirtualVehicleControls}
+          onSurrender={handleSurrender}
+          onPayBail={handlePayBail}
         />
       )}
     </main>

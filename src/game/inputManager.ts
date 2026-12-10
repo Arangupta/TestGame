@@ -29,6 +29,7 @@ export class InputManager {
   public virtualMoveY = 0;
   public virtualSprint = false;
   public virtualFire = false;
+  public virtualAim = false;
   public virtualAscend = false;
   public virtualDescend = false;
   public virtualBoost = false;
@@ -72,6 +73,7 @@ export class InputManager {
     this.virtualMoveY = 0;
     this.virtualSprint = false;
     this.virtualFire = false;
+    this.virtualAim = false;
     this.virtualAscend = false;
     this.virtualDescend = false;
     this.virtualBoost = false;
@@ -83,6 +85,7 @@ export class InputManager {
 
   public setTouchAimMode(active: boolean): void {
     this.touchAimMode = active;
+    this.canvas.style.touchAction = 'none';
     if (active) {
       this.mouseNdcX = 0;
       this.mouseNdcY = 0;
@@ -100,6 +103,10 @@ export class InputManager {
       this.cb.onFireDown();
     }
     this.virtualFire = active;
+  }
+
+  public setVirtualAim(active: boolean): void {
+    this.virtualAim = active;
   }
 
   public setVirtualVehicleControls(opts: {

@@ -8,6 +8,7 @@ import {
   WEAPON_SHOP_ITEMS,
 } from '../game/worldData';
 import { CutsceneOverlay } from './CutsceneOverlay';
+import { InventoryModal } from './InventoryModal';
 import { MobileTouchControls } from './MobileTouchControls';
 import { RadarMinimap } from './RadarMinimap';
 import { SettingsModal } from './SettingsModal';
@@ -15,9 +16,12 @@ import { SettingsModal } from './SettingsModal';
 interface GameHudProps {
   hud: HudSnapshot;
   settingsOpen: boolean;
+  inventoryOpen: boolean;
   isTouchDevice: boolean;
   isCompactPhone: boolean;
   isShortLandscape: boolean;
+  isTablet: boolean;
+  viewportWidth: number;
   onStart: () => void;
   onStartMission: (idx: number) => void;
   onStartFreeRoam: () => void;
@@ -28,6 +32,8 @@ interface GameHudProps {
   onTogglePause: () => void;
   onOpenSettings: () => void;
   onCloseSettings: () => void;
+  onOpenInventory: () => void;
+  onCloseInventory: () => void;
   onToggleCameraMode: () => void;
   onUpdateSettings: (partial: Partial<GameSettings>) => void;
   onNextCutscene: () => void;
@@ -44,6 +50,7 @@ interface GameHudProps {
   onSelectWeapon: (id: WeaponId) => void;
   onVirtualMove: (x: number, y: number, sprint: boolean) => void;
   onVirtualFire: (active: boolean) => void;
+  onVirtualAim: (active: boolean) => void;
   onTouchLookDelta: (dx: number, dy: number) => void;
   onVirtualJump: () => void;
   onVirtualRoll: () => void;
@@ -54,6 +61,8 @@ interface GameHudProps {
     boost?: boolean;
     handbrake?: boolean;
   }) => void;
+  onSurrender: () => void;
+  onPayBail: () => void;
 }
 
 const WeaponIcon: React.FC<{ id: WeaponId; active: boolean }> = ({ id, active }) => {
@@ -126,9 +135,12 @@ function formatClock(hoursFloat: number): string {
 export const GameHud: React.FC<GameHudProps> = ({
   hud,
   settingsOpen,
+  inventoryOpen,
   isTouchDevice,
   isCompactPhone,
   isShortLandscape,
+  isTablet,
+  viewportWidth,
   onStart,
   onStartMission,
   onStartFreeRoam,
@@ -139,6 +151,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   onTogglePause,
   onOpenSettings,
   onCloseSettings,
+  onOpenInventory,
+  onCloseInventory,
   onToggleCameraMode,
   onUpdateSettings,
   onNextCutscene,
@@ -155,11 +169,14 @@ export const GameHud: React.FC<GameHudProps> = ({
   onSelectWeapon,
   onVirtualMove,
   onVirtualFire,
+  onVirtualAim,
   onTouchLookDelta,
   onVirtualJump,
   onVirtualRoll,
   onVirtualCrouch,
   onVirtualVehicleControls,
+  onSurrender,
+  onPayBail,
 }) => {
   const [ghostHp, setGhostHp] = useState(hud.hp);
   const [controlsCollapsed, setControlsCollapsed] = useState(false);
@@ -186,7 +203,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   }, [hud.phase, hud.activeVenue]);
 
   useEffect(() => {
-    if (hud.phase !== 'playing' || hud.activeVenue) return;
+    if (hud.phase !== 'playing' || hud.activeVenue || hud.activeInteraction) return;
     const centerLocked = hud.pointerLocked || hud.cameraMode === 'first_person' || isTouchDevice;
     if (crosshairRef.current) {
       crosshairRef.current.style.transform = 'translate3d(50vw, 50vh, 0) translate(-50%, -50%)';
@@ -201,7 +218,7 @@ export const GameHud: React.FC<GameHudProps> = ({
     };
     window.addEventListener('pointermove', onPointerMove);
     return () => window.removeEventListener('pointermove', onPointerMove);
-  }, [hud.phase, hud.activeVenue, hud.pointerLocked, hud.cameraMode, isTouchDevice]);
+  }, [hud.phase, hud.activeVenue, hud.activeInteraction, hud.pointerLocked, hud.cameraMode, isTouchDevice]);
 
   // CINEMATIC STORY CUTSCENE OVERLAY
   if (hud.phase === 'cutscene' && hud.activeCutscene) {
@@ -216,6 +233,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         <SettingsModal
           open={settingsOpen}
           settings={hud.settings}
+          isTouchDevice={isTouchDevice}
           onUpdate={onUpdateSettings}
           onClose={onCloseSettings}
         />
@@ -226,7 +244,9 @@ export const GameHud: React.FC<GameHudProps> = ({
   // CINEMATIC OPEN-WORLD TITLE SCREEN
   if (hud.phase === 'title') {
     return (
-      <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between px-5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] md:p-14 overflow-y-auto bg-gradient-to-r from-[#060912]/85 via-[#060912]/35 to-transparent">
+      <div
+        className={`fixed inset-0 z-10 pointer-events-none flex flex-col justify-between pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] md:p-14 overflow-y-auto bg-gradient-to-r from-[#060912]/85 via-[#060912]/40 to-transparent`}
+      >
         <div className="flex items-center justify-between gap-3 shrink-0">
           <div className="text-[11px] sm:text-xs font-semibold uppercase tracking-[0.2em] text-amber-300 [text-shadow:0_2px_6px_rgba(0,0,0,0.9)]">
             Sector 08 · Bharat-2099
@@ -236,31 +256,43 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         </div>
 
-        <div className="max-w-lg pointer-events-auto my-4 sm:my-0">
+        <div className={`pointer-events-auto ${isShortLandscape ? 'my-2 max-w-xl' : 'my-4 sm:my-0 max-w-lg'}`}>
           <h1
-            className="font-display text-4xl sm:text-5xl md:text-7xl font-extrabold tracking-tight text-white leading-[0.95] [text-shadow:0_4px_18px_rgba(0,0,0,0.9)]"
+            className={`font-display font-extrabold tracking-tight text-white leading-[0.95] [text-shadow:0_4px_18px_rgba(0,0,0,0.9)] ${
+              isShortLandscape ? 'text-3xl sm:text-4xl' : 'text-4xl sm:text-5xl md:text-7xl'
+            }`}
             style={{ textWrap: 'balance' }}
           >
             SURYA NAGAR
-            <span className="block text-amber-400 text-2xl sm:text-3xl md:text-4xl mt-1">2099</span>
+            <span
+              className={`block text-amber-400 mt-1 ${
+                isShortLandscape ? 'text-xl sm:text-2xl' : 'text-2xl sm:text-3xl md:text-4xl'
+              }`}
+            >
+              2099
+            </span>
           </h1>
 
-          <p className="text-xs sm:text-sm md:text-base text-slate-200 leading-relaxed mt-3 sm:mt-4 max-w-md [text-shadow:0_2px_8px_rgba(0,0,0,0.95)]">
+          <p
+            className={`text-slate-200 leading-relaxed max-w-md [text-shadow:0_2px_8px_rgba(0,0,0,0.95)] ${
+              isShortLandscape ? 'text-xs mt-1.5 line-clamp-2' : 'text-xs sm:text-sm md:text-base mt-3 sm:mt-4'
+            }`}
+          >
             Play as Aarav Verma across a 2 km × 2 km Indian sci-fi metropolis spanning Vayu Airport, Sangam Harbour, Central Park, Cyber-Ganga, and Taj-2099. Pull high-stakes heists, outmaneuver Surya Police patrols, and fly any vehicle in VTOL mode.
           </p>
 
-          <div className="mt-2.5 flex items-center gap-2 text-xs text-amber-200/90 font-mono-tabular">
+          <div className="mt-2 flex items-center gap-2 text-xs text-amber-200/90 font-mono-tabular">
             <span>7 Story Missions</span>
             <span aria-hidden="true">·</span>
             <span>Relics {hud.relicsCollected}/{hud.totalRelics}</span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 mt-4 sm:mt-6">
+          <div className={`flex flex-wrap items-center gap-2 sm:gap-3 ${isShortLandscape ? 'mt-3' : 'mt-4 sm:mt-6'}`}>
             <button
               type="button"
               data-start="true"
               onClick={onStart}
-              className="min-h-[44px] px-7 sm:px-8 py-3 sm:py-3.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-extrabold text-sm sm:text-base tracking-wider uppercase shadow-[0_6px_24px_rgba(245,158,11,0.4)] transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-amber-200"
+              className="min-h-[44px] px-7 sm:px-8 py-2.5 sm:py-3.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-extrabold text-sm sm:text-base tracking-wider uppercase shadow-[0_6px_24px_rgba(245,158,11,0.4)] transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-amber-200"
             >
               Start Story
             </button>
@@ -346,6 +378,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         <SettingsModal
           open={settingsOpen}
           settings={hud.settings}
+          isTouchDevice={isTouchDevice}
           onUpdate={onUpdateSettings}
           onClose={onCloseSettings}
         />
@@ -353,11 +386,12 @@ export const GameHud: React.FC<GameHudProps> = ({
     );
   }
 
-  const policeLabel =
-    hud.policeStage === 'investigating'
+  const policeLabel = hud.policeWithdrawing
+    ? 'Police Withdrawing'
+    : hud.policeStage === 'investigating'
       ? 'Police Investigating'
       : hud.policeStage === 'searching'
-        ? `Searching · Break LOS (${Math.ceil(hud.searchRemainingSec)}s)`
+        ? `Searching ${Math.round(hud.searchIntensity * 100)}% (${Math.ceil(hud.searchRemainingSec)}s)`
         : `Surya Police · ${hud.policeActiveCount} Units`;
 
   const weatherLabel =
@@ -375,16 +409,24 @@ export const GameHud: React.FC<GameHudProps> = ({
       ? Math.max(0, Math.min(100, (hud.vehicleHull / hud.vehicleMaxHull) * 100))
       : 100;
 
+  const compactPortraitTouch = isTouchDevice && isCompactPhone && !isShortLandscape;
+
   const radarSize = isTouchDevice
-    ? isCompactPhone || isShortLandscape
-      ? 92
-      : 120
-    : isCompactPhone
-      ? 112
-      : 156;
+    ? isShortLandscape
+      ? 78
+      : isCompactPhone
+        ? 84
+        : 118
+    : viewportWidth >= 1920
+      ? 172
+      : isCompactPhone
+        ? 112
+        : isShortLandscape
+          ? 124
+          : 156;
 
   const showTouchControls =
-    isTouchDevice && hud.phase === 'playing' && !hud.activeVenue && !settingsOpen;
+    isTouchDevice && hud.phase === 'playing' && !hud.activeVenue && !settingsOpen && !inventoryOpen;
 
   const radarAndVitals = (
     <div className="flex flex-col items-center gap-1 shrink-0">
@@ -397,6 +439,8 @@ export const GameHud: React.FC<GameHudProps> = ({
         searchCenterX={hud.searchCenterX}
         searchCenterZ={hud.searchCenterZ}
         searchRadius={hud.searchRadius}
+        searchIntensity={hud.searchIntensity}
+        policeWithdrawing={hud.policeWithdrawing}
         policeStage={hud.policeStage}
         waypointX={hud.missionState.waypointX}
         waypointY={hud.missionState.waypointY}
@@ -453,8 +497,14 @@ export const GameHud: React.FC<GameHudProps> = ({
     <div
       className={`bg-slate-950/85 border border-slate-800/80 rounded [text-shadow:0_2px_6px_rgba(0,0,0,0.95)] ${
         isTouchDevice
-          ? 'px-2.5 py-1.5 max-w-[185px] sm:max-w-[240px]'
-          : 'pb-1.5 max-w-[260px] sm:max-w-xs px-3 py-2'
+          ? isShortLandscape
+            ? 'px-2 py-1 max-w-[195px]'
+            : compactPortraitTouch
+              ? 'px-2 py-1 w-full max-w-[238px]'
+              : 'px-2.5 py-1.5 max-w-[240px]'
+          : viewportWidth < 960
+            ? 'pb-1.5 max-w-[225px] px-2.5 py-1.5'
+            : 'pb-1.5 max-w-[280px] sm:max-w-xs px-3 py-2'
       }`}
     >
       <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-amber-400">
@@ -510,8 +560,13 @@ export const GameHud: React.FC<GameHudProps> = ({
         <span data-testid="hud-strength" className="text-sky-300 font-semibold">
           STR Lv.{hud.strengthLevel}
         </span>
-        <span>HP {hud.hp}/{hud.maxHp}</span>
-        <span className="text-fuchsia-300">Relics {hud.relicsCollected}/{hud.totalRelics}</span>
+        {!isShortLandscape && <span>HP {hud.hp}/{hud.maxHp}</span>}
+        {!isShortLandscape && (
+          <span className="text-fuchsia-300">Relics {hud.relicsCollected}/{hud.totalRelics}</span>
+        )}
+        {hud.aiming && !hud.inVehicle && (
+          <span className="text-amber-300 font-bold uppercase">Aim</span>
+        )}
         {hud.crouching && (
           <span className="text-amber-300 font-bold uppercase">Crouch</span>
         )}
@@ -664,7 +719,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               </span>
             )}
             <WeaponIcon id={w.id} active={active} />
-            <span className="text-xs font-semibold tracking-wide hidden md:inline">
+            <span className="text-xs font-semibold tracking-wide hidden lg:inline">
               {w.name}
             </span>
           </button>
@@ -674,7 +729,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   ) : null;
 
   return (
-    <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between px-2.5 sm:px-4 md:px-6 pt-[max(0.65rem,env(safe-area-inset-top))] pb-[max(0.65rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-[#060912]/70 via-transparent to-transparent">
+    <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between pl-[max(0.6rem,env(safe-area-inset-left))] pr-[max(0.6rem,env(safe-area-inset-right))] sm:px-4 md:px-6 2xl:px-10 pt-[max(0.55rem,env(safe-area-inset-top))] pb-[max(0.55rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-[#060912]/70 via-transparent to-transparent">
       {/* Subtle critical low HP peripheral vignette */}
       {hud.hp <= 30 && hud.phase === 'playing' && (
         <div
@@ -686,7 +741,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       )}
 
       {/* CURSOR-TRACKED TACTICAL CROSSHAIR & HIT MARKER */}
-      {hud.phase === 'playing' && !hud.activeVenue && (
+      {hud.phase === 'playing' && !hud.activeVenue && !hud.activeInteraction && (
         <div
           ref={crosshairRef}
           data-testid="hud-crosshair"
@@ -696,16 +751,32 @@ export const GameHud: React.FC<GameHudProps> = ({
           }}
           aria-hidden="true"
         >
-          <svg viewBox="0 0 32 32" className="w-7 h-7">
+          <svg viewBox="0 0 32 32" className={hud.aiming ? 'w-6 h-6' : 'w-7 h-7'}>
             <circle
               cx="16"
               cy="16"
-              r={hud.inVehicle ? '2.2' : '1.7'}
-              fill={hud.inVehicle ? '#22d3ee' : '#f8fafc'}
+              r={hud.inVehicle ? '2.2' : hud.aiming ? '2.0' : '1.7'}
+              fill={hud.inVehicle ? '#22d3ee' : hud.aiming ? '#fbbf24' : '#f8fafc'}
             />
+            {hud.aiming && !hud.inVehicle && (
+              <circle
+                cx="16"
+                cy="16"
+                r="7.5"
+                fill="none"
+                stroke="rgba(251,191,36,0.55)"
+                strokeWidth="1"
+              />
+            )}
             <path
-              d="M16 5v4M16 23v4M5 16h4M23 16h4"
-              stroke={hud.inVehicle ? 'rgba(34,211,238,0.85)' : 'rgba(248,250,252,0.82)'}
+              d={hud.aiming ? 'M16 7v3.5M16 21.5V25M7 16h3.5M21.5 16H25' : 'M16 5v4M16 23v4M5 16h4M23 16h4'}
+              stroke={
+                hud.inVehicle
+                  ? 'rgba(34,211,238,0.85)'
+                  : hud.aiming
+                    ? 'rgba(251,191,36,0.95)'
+                    : 'rgba(248,250,252,0.82)'
+              }
               strokeWidth="1.5"
               strokeLinecap="round"
             />
@@ -731,8 +802,12 @@ export const GameHud: React.FC<GameHudProps> = ({
           const sx = hud.missionState.waypointScreenX;
           const sy = hud.missionState.waypointScreenY;
           const onScreen = hud.missionState.waypointOnScreen;
-          const clampedX = Math.max(0.08, Math.min(0.92, sx));
-          const clampedY = Math.max(0.12, Math.min(0.86, sy));
+          const clampedX = isTouchDevice
+            ? Math.max(0.14, Math.min(0.86, sx))
+            : Math.max(0.08, Math.min(0.92, sx));
+          const clampedY = isTouchDevice
+            ? Math.max(0.18, Math.min(0.7, sy))
+            : Math.max(0.12, Math.min(0.86, sy));
           const vDelta = hud.missionState.waypointVerticalDelta;
           const isAir = hud.missionState.waypointIsAirborne || Math.abs(vDelta) >= 3;
           const isUp = vDelta >= 0;
@@ -786,12 +861,18 @@ export const GameHud: React.FC<GameHudProps> = ({
           );
         })()}
 
-      {/* TOP ROW: Quiet Header + Mobile Radar Dock (when Touch Device) | Wanted Stars + Cash */}
-      <div className="flex items-start justify-between gap-2 sm:gap-3">
-        <div className="flex flex-col items-start gap-1.5 min-w-0">
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 pointer-events-auto">
-            <div className="text-[10px] sm:text-[11px] font-mono-tabular font-semibold text-slate-200 bg-[#0b101d]/90 border border-slate-700/70 px-2 sm:px-2.5 py-1 rounded whitespace-nowrap">
-              {formatClock(hud.timeOfDayHours)} · {weatherLabel}
+      {/* TOP ROW: Responsive Header + Mobile/Tablet Dock | Wanted Stars + Cash */}
+      <div className={compactPortraitTouch ? 'flex flex-col gap-1.5' : 'flex items-start justify-between gap-2 sm:gap-3'}>
+        <div
+          className={
+            compactPortraitTouch
+              ? 'flex items-center justify-between gap-1.5 w-full'
+              : 'flex flex-col items-start gap-1.5 min-w-0'
+          }
+        >
+          <div className="flex flex-wrap items-center gap-1 sm:gap-2 pointer-events-auto">
+            <div className="text-[10px] sm:text-[11px] font-mono-tabular font-semibold text-slate-200 bg-[#0b101d]/90 border border-slate-700/70 px-1.5 sm:px-2.5 py-1 rounded whitespace-nowrap">
+              {isCompactPhone ? formatClock(hud.timeOfDayHours) : `${formatClock(hud.timeOfDayHours)} · ${weatherLabel}`}
             </div>
             <button
               type="button"
@@ -803,7 +884,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               }}
               title="Toggle First-Person / Third-Person Camera [V]"
               className={`text-[10px] sm:text-[11px] font-semibold px-2 sm:px-2.5 py-1 rounded border cursor-pointer whitespace-nowrap transition-colors ${
-                isTouchDevice ? 'min-h-[34px]' : ''
+                isTouchDevice ? 'min-h-[40px]' : ''
               } ${
                 hud.cameraMode === 'first_person'
                   ? 'bg-cyan-400 text-slate-950 border-cyan-300 font-bold'
@@ -812,11 +893,26 @@ export const GameHud: React.FC<GameHudProps> = ({
             >
               {hud.cameraMode === 'first_person'
                 ? isTouchDevice
-                  ? '1st Cam'
+                  ? '1st'
                   : '[V] 1st Person'
                 : isTouchDevice
-                  ? '3rd Cam'
+                  ? '3rd'
                   : '[V] 3rd Person'}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-inventory-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenInventory();
+              }}
+              title="Open Inventory & Loadout [I]"
+              className={`text-[10px] sm:text-[11px] font-semibold text-cyan-200 bg-[#0b101d]/90 hover:bg-slate-800 border border-slate-700/70 px-2 sm:px-2.5 py-1 rounded cursor-pointer whitespace-nowrap ${
+                isTouchDevice ? 'min-h-[40px]' : ''
+              }`}
+            >
+              {isTouchDevice ? 'Gear' : '[I] Gear'}
             </button>
             <button
               type="button"
@@ -827,53 +923,15 @@ export const GameHud: React.FC<GameHudProps> = ({
                 onOpenSettings();
               }}
               className={`text-[10px] sm:text-[11px] font-semibold text-amber-200 bg-[#0b101d]/90 hover:bg-slate-800 border border-slate-700/70 px-2 sm:px-2.5 py-1 rounded cursor-pointer whitespace-nowrap ${
-                isTouchDevice ? 'min-h-[34px]' : ''
+                isTouchDevice ? 'min-h-[40px]' : ''
               }`}
             >
-              Settings
+              {isCompactPhone ? 'Opts' : 'Settings'}
             </button>
           </div>
 
-          {!isTouchDevice && !hud.activeVenue && (
-            <div
-              data-testid="pointer-lock-hint"
-              className="text-[11px] font-medium text-slate-200 bg-[#0b101d]/80 border border-slate-800/70 px-2 py-0.5 rounded hidden sm:block"
-            >
-              {hud.pointerLocked
-                ? 'Mouse Look Active · Esc to Unlock'
-                : 'Click view for Mouse Look · V Camera'}
-            </div>
-          )}
-
-          {/* On Mobile & Tablet, Radar + Vitals + Mission sit cleanly in Top-Left so Bottom Thumb Zones stay open */}
-          {isTouchDevice && (
-            <div className="flex items-start gap-2 mt-0.5">
-              {radarAndVitals}
-              {!isShortLandscape && missionAndVehicleCard}
-            </div>
-          )}
-        </div>
-
-        {hud.toastMessage && hud.phase === 'playing' && (
-          <div className="fixed top-24 sm:top-5 left-1/2 -translate-x-1/2 z-20 bg-slate-950/92 border-b-2 border-amber-400 px-3.5 py-1.5 text-xs sm:text-sm font-semibold text-amber-100 shadow-[0_6px_18px_rgba(0,0,0,0.75)] whitespace-nowrap max-w-[90vw] truncate">
-            {hud.toastMessage}
-          </div>
-        )}
-
-        {/* Top-Right GTA Wanted & Cash Cluster */}
-        <div className="flex flex-col items-end gap-1 shrink-0">
-          <div className="flex items-center gap-1.5 sm:gap-3">
-            <div
-              className="flex items-center gap-0.5 sm:gap-1"
-              data-testid="wanted-stars"
-              aria-label={`Wanted level ${hud.wantedStars} of 5`}
-            >
-              {[1, 2, 3, 4, 5].map((star) => (
-                <ChakraIcon key={star} active={star <= hud.wantedStars} compact={isCompactPhone} />
-              ))}
-            </div>
-
-            <div className="flex items-center gap-1 sm:gap-1.5 pointer-events-auto ml-0.5">
+          {compactPortraitTouch && (
+            <div className="flex items-center gap-1 pointer-events-auto shrink-0">
               <button
                 type="button"
                 tabIndex={-1}
@@ -883,9 +941,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 }}
                 aria-label={hud.muted ? 'Unmute audio (M)' : 'Mute audio (M)'}
                 title="Mute [M]"
-                className={`${
-                  isTouchDevice ? 'w-9 h-9' : 'w-7 h-7'
-                } rounded-full bg-slate-950/85 hover:bg-slate-800 text-slate-200 flex items-center justify-center cursor-pointer transition-colors`}
+                className="w-10 h-10 rounded-full bg-slate-950/85 hover:bg-slate-800 text-slate-200 flex items-center justify-center cursor-pointer transition-colors"
               >
                 <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="M11 5L6 9H2v6h4l5 4V5z" />
@@ -905,81 +961,394 @@ export const GameHud: React.FC<GameHudProps> = ({
                 }}
                 aria-label="Pause game (P)"
                 title="Pause [P]"
-                className={`${
-                  isTouchDevice ? 'w-9 h-9' : 'w-7 h-7'
-                } rounded-full bg-slate-950/85 hover:bg-slate-800 text-slate-200 flex items-center justify-center cursor-pointer transition-colors`}
+                className="w-10 h-10 rounded-full bg-slate-950/85 hover:bg-slate-800 text-slate-200 flex items-center justify-center cursor-pointer transition-colors"
               >
                 <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="currentColor">
                   <rect x="6" y="5" width="4" height="14" rx="1" />
                   <rect x="14" y="5" width="4" height="14" rx="1" />
                 </svg>
               </button>
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onRestart();
-                }}
-                aria-label="Restart game (R)"
-                title="Restart [R]"
-                className={`${
-                  isTouchDevice ? 'w-9 h-9' : 'w-7 h-7'
-                } rounded-full bg-slate-950/85 hover:bg-slate-800 text-slate-200 flex items-center justify-center cursor-pointer transition-colors`}
-              >
-                <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-                  <path d="M3 3v5h5" />
-                </svg>
-              </button>
             </div>
-          </div>
+          )}
 
-          {hud.wantedStars === 0 && (hud.suspicionLevel > 0 || hud.activeWitnessCount > 0) && (
+          {!isTouchDevice && !hud.activeVenue && (
             <div
-              data-testid="suspicion-alert"
-              className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-amber-300 bg-slate-950/90 px-2 py-0.5 rounded border border-amber-500/45"
+              data-testid="pointer-lock-hint"
+              className="text-[11px] font-medium text-slate-200 bg-[#0b101d]/80 border border-slate-800/70 px-2 py-0.5 rounded hidden sm:block"
             >
-              Suspicious ({Math.round(hud.suspicionLevel)}%)
-              {hud.activeWitnessCount > 0 ? ` · ${hud.activeWitnessCount} Witness` : ''}
+              {hud.pointerLocked
+                ? 'Mouse Look Active · Esc to Unlock'
+                : 'Click view for Mouse Look · V Camera'}
             </div>
           )}
 
-          {hud.wantedStars > 0 && (
-            <div
-              data-testid="police-pursuit-alert"
-              className={`text-[10px] sm:text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border bg-slate-950/90 ${
-                hud.policeStage === 'searching'
-                  ? 'text-amber-300 border-amber-500/45'
-                  : hud.policeStage === 'investigating'
-                    ? 'text-sky-300 border-sky-500/45'
-                    : 'text-rose-400 border-rose-500/45'
-              }`}
-            >
-              {policeLabel}
+          {/* On Tablet & Landscape Phone, Radar (+ Mission when wide enough) sits in Top-Left */}
+          {isTouchDevice && !compactPortraitTouch && (
+            <div className="flex items-start gap-1.5 sm:gap-2 mt-0.5">
+              {radarAndVitals}
+              {!isShortLandscape && missionAndVehicleCard}
             </div>
-          )}
-
-          <div
-            className="font-display text-lg sm:text-2xl md:text-3xl font-extrabold text-emerald-400 font-mono-tabular leading-none [text-shadow:0_2px_8px_rgba(0,0,0,0.95)]"
-            data-testid="hud-credits"
-          >
-            ₹{hud.credits}
-          </div>
-          <div className="text-[11px] sm:text-xs font-semibold text-amber-300 bg-slate-950/80 px-2 py-0.5 rounded [text-shadow:0_2px_6px_rgba(0,0,0,0.95)] max-w-[170px] truncate">
-            {hud.district}
-          </div>
-
-          {/* Short-landscape touch mission pill sits cleanly under top-right info */}
-          {isTouchDevice && isShortLandscape && (
-            <div className="mt-0.5">{missionAndVehicleCard}</div>
-          )}
-
-          {/* Portrait phone weapon switcher tucks neatly under Top-Right so it never crowds joystick/fire */}
-          {isTouchDevice && isCompactPhone && !isShortLandscape && weaponDock && (
-            <div className="mt-1">{weaponDock}</div>
           )}
         </div>
+
+        {hud.toastMessage && hud.phase === 'playing' && (
+          <div
+            className={`fixed left-1/2 -translate-x-1/2 z-20 bg-slate-950/92 border-b-2 border-amber-400 px-3 py-1.5 text-xs sm:text-sm font-semibold text-amber-100 shadow-[0_6px_18px_rgba(0,0,0,0.75)] whitespace-nowrap truncate ${
+              isTouchDevice
+                ? isShortLandscape
+                  ? 'top-12 max-w-[44vw]'
+                  : 'bottom-[178px] max-w-[84vw]'
+                : 'top-5 max-w-[70vw]'
+            }`}
+          >
+            {hud.toastMessage}
+          </div>
+        )}
+
+        {hud.phase === 'playing' && !hud.activeVenue && hud.arrestStage !== 'none' && (
+          <div
+            data-testid="arrest-warning-bar"
+            className={`fixed left-1/2 -translate-x-1/2 z-20 bg-slate-950/95 border rounded-md px-3.5 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.85)] min-w-[230px] max-w-[88vw] pointer-events-none ${
+              hud.arrestStage === 'busted'
+                ? 'border-rose-500'
+                : hud.arrestStage === 'cuffing'
+                  ? 'border-amber-400'
+                  : 'border-amber-500/60'
+            } ${
+              isTouchDevice
+                ? isShortLandscape
+                  ? 'top-14'
+                  : 'bottom-[215px]'
+                : 'top-16'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3 text-xs font-extrabold uppercase tracking-wider">
+              <span
+                className={
+                  hud.arrestStage === 'busted'
+                    ? 'text-rose-400'
+                    : hud.arrestStage === 'cuffing'
+                      ? 'text-amber-300'
+                      : 'text-amber-200'
+                }
+              >
+                {hud.arrestStage === 'busted'
+                  ? 'BUSTED · Booking to Kala Pani'
+                  : hud.arrestStage === 'cuffing'
+                    ? 'Cuffing · Break Free Now!'
+                    : 'Surya Police · Stand Down!'}
+              </span>
+              <span className="font-mono-tabular text-[11px] text-white">
+                {Math.round(hud.arrestProgress * 100)}%
+              </span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+              <div
+                className={`h-full transition-all duration-100 ${
+                  hud.arrestStage === 'busted' ? 'bg-rose-500' : 'bg-amber-400'
+                }`}
+                style={{ width: `${Math.max(5, Math.min(100, Math.round(hud.arrestProgress * 100)))}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {hud.phase === 'playing' && !hud.activeVenue && hud.prisonState.detained && (
+          <div
+            data-testid="prison-status-bar"
+            className={`fixed left-1/2 -translate-x-1/2 z-20 pointer-events-auto bg-slate-950/94 border border-orange-500/55 rounded-md px-3.5 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.85)] w-[min(90vw,410px)] ${
+              isTouchDevice
+                ? isShortLandscape
+                  ? 'top-12'
+                  : 'top-[132px]'
+                : 'top-16'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-orange-400">
+                  {hud.prisonState.facilityName}
+                </div>
+                <div className="text-xs font-semibold text-white truncate">
+                  {hud.prisonState.gateUnlocked
+                    ? 'South Gate Open · Walk Out to Release'
+                    : `Detained · ${Math.ceil(hud.prisonState.sentenceRemainingSec)}s Remaining`}
+                </div>
+              </div>
+              {!hud.prisonState.gateUnlocked && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="pay-bail-btn"
+                  disabled={hud.credits < hud.prisonState.bailCost}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onPayBail();
+                  }}
+                  className={`min-h-[36px] px-2.5 py-1 rounded text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                    hud.credits >= hud.prisonState.bailCost
+                      ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 cursor-pointer'
+                      : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                  }`}
+                >
+                  Bail ₹{hud.prisonState.bailCost}
+                </button>
+              )}
+            </div>
+            <div className="mt-1 text-[10px] text-slate-300">
+              Cot: Serve Time · Terminal: Hack Gate{hud.prisonState.weaponsConfiscated ? ' · Locker: Reclaim Gear' : ''}
+            </div>
+          </div>
+        )}
+
+        {hud.activeInteraction && hud.phase === 'playing' && !hud.activeVenue && (
+          <div
+            data-testid="active-interaction-bar"
+            className={`fixed left-1/2 -translate-x-1/2 z-20 bg-slate-950/92 border border-cyan-400/50 rounded-md px-3.5 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.8)] min-w-[210px] max-w-[84vw] pointer-events-none ${
+              isTouchDevice
+                ? isShortLandscape
+                  ? 'top-14'
+                  : 'bottom-[196px]'
+                : 'bottom-6'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3 text-xs font-semibold text-white">
+              <span className="truncate">{hud.activeInteraction.label}</span>
+              <span className="text-[10px] font-mono-tabular uppercase tracking-wider text-cyan-300 shrink-0">
+                {hud.activeInteraction.phase === 'approaching'
+                  ? 'Approaching'
+                  : hud.activeInteraction.phase === 'exiting'
+                    ? 'Stepping Off'
+                    : hud.activeInteraction.cancellable
+                      ? isTouchDevice
+                        ? 'Tap Stand Up'
+                        : '[E] / Move'
+                      : `${Math.round(hud.activeInteraction.progress * 100)}%`}
+              </span>
+            </div>
+            {!hud.activeInteraction.cancellable && (
+              <div className="mt-1.5 h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-cyan-400 to-amber-400 transition-all duration-100"
+                  style={{
+                    width: `${Math.max(4, Math.min(100, Math.round(hud.activeInteraction.progress * 100)))}%`,
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Compact Portrait Touch Row 2: Radar (Left) + Wanted/Cash/Mission (Right) */}
+        {compactPortraitTouch ? (
+          <div className="flex items-start justify-between gap-2 w-full">
+            {radarAndVitals}
+
+            <div className="flex-1 min-w-0 flex flex-col items-end gap-1">
+              <div className="flex items-center justify-end gap-2 w-full">
+                <div
+                  className="flex items-center gap-0.5"
+                  data-testid="wanted-stars"
+                  aria-label={`Wanted level ${hud.wantedStars} of 5`}
+                >
+                  {[1, 2, 3, 4, 5].map((star) => (
+                    <ChakraIcon key={star} active={star <= hud.wantedStars} compact />
+                  ))}
+                </div>
+                <div
+                  className="font-display text-base font-extrabold text-emerald-400 font-mono-tabular leading-none [text-shadow:0_2px_8px_rgba(0,0,0,0.95)]"
+                  data-testid="hud-credits"
+                >
+                  ₹{hud.credits}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-1 max-w-full">
+                {hud.wantedStars === 0 && (hud.suspicionLevel > 0 || hud.activeWitnessCount > 0) && (
+                  <div
+                    data-testid="suspicion-alert"
+                    className="text-[10px] font-bold uppercase tracking-wider text-amber-300 bg-slate-950/90 px-1.5 py-0.5 rounded border border-amber-500/45 truncate"
+                  >
+                    Suspicious {Math.round(hud.suspicionLevel)}%
+                  </div>
+                )}
+                {hud.wantedStars > 0 && (
+                  <div
+                    data-testid="police-pursuit-alert"
+                    className={`text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border bg-slate-950/90 truncate ${
+                      hud.policeWithdrawing
+                        ? 'text-emerald-300 border-emerald-500/45'
+                        : hud.policeStage === 'searching'
+                          ? 'text-amber-300 border-amber-500/45'
+                          : hud.policeStage === 'investigating'
+                            ? 'text-sky-300 border-sky-500/45'
+                            : 'text-rose-400 border-rose-500/45'
+                    }`}
+                  >
+                    {policeLabel}
+                  </div>
+                )}
+                {hud.wantedStars > 0 && hud.stealthStatus.concealed && (
+                  <div
+                    data-testid="stealth-status-badge"
+                    className="text-[10px] font-bold uppercase tracking-wider text-emerald-300 bg-slate-950/90 px-1.5 py-0.5 rounded border border-emerald-500/45 truncate"
+                  >
+                    Hidden · {hud.stealthStatus.reason}
+                  </div>
+                )}
+                <div className="text-[10px] font-semibold text-amber-300 bg-slate-950/80 px-1.5 py-0.5 rounded truncate max-w-[130px]">
+                  {hud.district}
+                </div>
+              </div>
+
+              {missionAndVehicleCard}
+            </div>
+          </div>
+        ) : (
+          /* Desktop, Tablet, & Landscape Top-Right Wanted & Cash Cluster */
+          <div className="flex flex-col items-end gap-1 shrink-0">
+            <div className="flex items-center gap-1 sm:gap-2.5">
+              <div
+                className="flex items-center gap-0.5 sm:gap-1"
+                data-testid="wanted-stars"
+                aria-label={`Wanted level ${hud.wantedStars} of 5`}
+              >
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <ChakraIcon key={star} active={star <= hud.wantedStars} compact={isCompactPhone || isShortLandscape} />
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1 sm:gap-1.5 pointer-events-auto ml-0.5">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onToggleMute();
+                  }}
+                  aria-label={hud.muted ? 'Unmute audio (M)' : 'Mute audio (M)'}
+                  title="Mute [M]"
+                  className={`${
+                    isTouchDevice ? 'w-10 h-10' : 'w-7 h-7'
+                  } rounded-full bg-slate-950/85 hover:bg-slate-800 text-slate-200 flex items-center justify-center cursor-pointer transition-colors`}
+                >
+                  <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                    {hud.muted ? (
+                      <path d="M23 9l-6 6M17 9l6 6" stroke="#f43f5e" />
+                    ) : (
+                      <path d="M15.5 8.5a5 5 0 010 7" stroke="#22d3ee" />
+                    )}
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onTogglePause();
+                  }}
+                  aria-label="Pause game (P)"
+                  title="Pause [P]"
+                  className={`${
+                    isTouchDevice ? 'w-10 h-10' : 'w-7 h-7'
+                  } rounded-full bg-slate-950/85 hover:bg-slate-800 text-slate-200 flex items-center justify-center cursor-pointer transition-colors`}
+                >
+                  <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="currentColor">
+                    <rect x="6" y="5" width="4" height="14" rx="1" />
+                    <rect x="14" y="5" width="4" height="14" rx="1" />
+                  </svg>
+                </button>
+                {(!isTouchDevice || !isCompactPhone) && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onRestart();
+                    }}
+                    aria-label="Restart game (R)"
+                    title="Restart [R]"
+                    className={`${
+                      isTouchDevice ? 'w-10 h-10' : 'w-7 h-7'
+                    } rounded-full bg-slate-950/85 hover:bg-slate-800 text-slate-200 flex items-center justify-center cursor-pointer transition-colors`}
+                  >
+                    <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                      <path d="M3 3v5h5" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {hud.wantedStars === 0 && (hud.suspicionLevel > 0 || hud.activeWitnessCount > 0) && (
+              <div
+                data-testid="suspicion-alert"
+                className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-amber-300 bg-slate-950/90 px-2 py-0.5 rounded border border-amber-500/45"
+              >
+                Suspicious ({Math.round(hud.suspicionLevel)}%)
+                {hud.activeWitnessCount > 0 ? ` · ${hud.activeWitnessCount} Witness` : ''}
+              </div>
+            )}
+
+            {hud.wantedStars > 0 && (
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                <div
+                  data-testid="police-pursuit-alert"
+                  className={`text-[10px] sm:text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border bg-slate-950/90 ${
+                    hud.policeWithdrawing
+                      ? 'text-emerald-300 border-emerald-500/45'
+                      : hud.policeStage === 'searching'
+                        ? 'text-amber-300 border-amber-500/45'
+                        : hud.policeStage === 'investigating'
+                          ? 'text-sky-300 border-sky-500/45'
+                          : 'text-rose-400 border-rose-500/45'
+                  }`}
+                >
+                  {policeLabel}
+                </div>
+                {hud.stealthStatus.concealed && (
+                  <div
+                    data-testid="stealth-status-badge"
+                    className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-emerald-300 bg-slate-950/90 px-2 py-0.5 rounded border border-emerald-500/45"
+                  >
+                    Hidden · {hud.stealthStatus.reason}
+                  </div>
+                )}
+                {!isTouchDevice && hud.canSurrender && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-testid="surrender-btn"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onSurrender();
+                    }}
+                    className="pointer-events-auto text-[10px] sm:text-[11px] font-bold uppercase tracking-wider bg-amber-500 hover:bg-amber-400 text-slate-950 px-2 py-0.5 rounded cursor-pointer whitespace-nowrap"
+                  >
+                    [X] Surrender
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div
+              className="font-display text-base sm:text-2xl md:text-3xl font-extrabold text-emerald-400 font-mono-tabular leading-none [text-shadow:0_2px_8px_rgba(0,0,0,0.95)]"
+              data-testid="hud-credits"
+            >
+              ₹{hud.credits}
+            </div>
+            <div className="text-[10px] sm:text-xs font-semibold text-amber-300 bg-slate-950/80 px-2 py-0.5 rounded [text-shadow:0_2px_6px_rgba(0,0,0,0.95)] max-w-[140px] sm:max-w-[185px] truncate">
+              {hud.district}
+            </div>
+
+            {/* Short-landscape touch mission pill sits cleanly under top-right info */}
+            {isTouchDevice && isShortLandscape && (
+              <div className="mt-0.5">{missionAndVehicleCard}</div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* DESKTOP BOTTOM CLUSTER (Computers only — never crowds mobile/tablet thumb controls) */}
@@ -1030,12 +1399,12 @@ export const GameHud: React.FC<GameHudProps> = ({
           <div className="flex flex-col items-end gap-2">
             {weaponDock}
 
-            <div className="hidden sm:flex items-center gap-2 pointer-events-auto bg-slate-950/85 px-2.5 py-1 rounded text-[11px] text-slate-200 [text-shadow:0_2px_6px_rgba(0,0,0,0.95)]">
+            <div className="hidden md:flex items-center gap-2 pointer-events-auto bg-slate-950/85 px-2.5 py-1 rounded text-[11px] text-slate-200 [text-shadow:0_2px_6px_rgba(0,0,0,0.95)]">
               {!controlsCollapsed && (
-                <span>
-                  {hud.inVehicle
-                    ? 'Mouse Look · V Cockpit · W/S Thrust · A/D Steer · G Fly/Land · Space/C Alt · H Hover · LMB Cannon · F Exit'
-                    : 'Mouse Look · V 1st/3rd Person · WASD Move · Shift Sprint · Alt Roll · Space Jump/Vault · C Crouch · E Interact · LMB Fire · F Drive'}
+                <span className="hidden lg:inline">
+                  {!hud.inVehicle
+                    ? 'Mouse Look · V Cam · WASD · Shift Sprint · Alt Roll · Space Jump · C Crouch · E Interact · I Gear · LMB Fire · F Drive'
+                    : 'Mouse Look · V Cockpit · W/S Thrust · A/D Steer · G Fly/Land · Space/C Alt · H Hover · LMB Cannon · F Exit'}
                 </span>
               )}
               <button
@@ -1053,8 +1422,9 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         </div>
       ) : (
-        /* MOBILE / TABLET CENTER-BOTTOM WEAPON DOCK (when wider than portrait phone) */
-        !(isCompactPhone && !isShortLandscape) &&
+        /* TABLET CENTER-BOTTOM WEAPON DOCK (only when wide enough to stay clear of left/right thumb zones) */
+        isTablet &&
+        !isShortLandscape &&
         weaponDock &&
         !hud.activeVenue && (
           <div className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-20 pointer-events-auto">
@@ -1068,9 +1438,12 @@ export const GameHud: React.FC<GameHudProps> = ({
         <MobileTouchControls
           hud={hud}
           isCompactPhone={isCompactPhone}
+          isShortLandscape={isShortLandscape}
           onVirtualMove={onVirtualMove}
           onVirtualFire={onVirtualFire}
+          onVirtualAim={onVirtualAim}
           onTouchLookDelta={onTouchLookDelta}
+          onSelectWeapon={onSelectWeapon}
           onJump={onVirtualJump}
           onRoll={onVirtualRoll}
           onCrouch={onVirtualCrouch}
@@ -1078,6 +1451,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           onToggleFlight={onToggleFlight}
           onToggleHover={onToggleHover}
           onInteract={onInteract}
+          onSurrender={onSurrender}
           onVehicleControls={onVirtualVehicleControls}
         />
       )}
@@ -1288,19 +1662,32 @@ export const GameHud: React.FC<GameHudProps> = ({
 
       {/* PAUSED MODAL */}
       {hud.phase === 'paused' && (
-        <div className="fixed inset-0 z-20 bg-black/70 pointer-events-auto flex items-center justify-center p-4">
-          <div className="w-full max-w-sm max-h-[90dvh] overflow-y-auto bg-[#0b101d] border border-amber-500/40 rounded-lg p-5 sm:p-6 shadow-2xl text-center">
+        <div className="fixed inset-0 z-20 bg-black/70 pointer-events-auto flex items-center justify-center p-3 sm:p-4">
+          <div
+            data-testid="pause-modal"
+            className={`w-full max-h-[90dvh] overflow-y-auto bg-[#0b101d] border border-amber-500/40 rounded-lg p-4 sm:p-6 shadow-2xl text-center ${
+              isShortLandscape ? 'max-w-lg' : 'max-w-sm'
+            }`}
+          >
             <h2 className="font-display text-2xl font-bold text-amber-50">Paused</h2>
             <p className="text-xs text-slate-400 mt-1">
               {hud.district} · ₹{hud.credits}
             </p>
-            <div className="flex flex-col gap-2.5 mt-5 sm:mt-6">
+            <div className={`mt-4 sm:mt-6 gap-2.5 ${isShortLandscape ? 'grid grid-cols-2' : 'flex flex-col'}`}>
               <button
                 type="button"
                 onClick={onResume}
                 className="w-full min-h-[44px] py-2.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm cursor-pointer"
               >
                 Resume
+              </button>
+              <button
+                type="button"
+                data-testid="pause-inventory-btn"
+                onClick={onOpenInventory}
+                className="w-full min-h-[44px] py-2.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-200 font-medium text-sm border border-cyan-500/35 cursor-pointer"
+              >
+                Inventory & Gear
               </button>
               <button
                 type="button"
@@ -1388,9 +1775,18 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
+      <InventoryModal
+        open={inventoryOpen}
+        hud={hud}
+        isTouchDevice={isTouchDevice}
+        onSelectWeapon={onSelectWeapon}
+        onClose={onCloseInventory}
+      />
+
       <SettingsModal
         open={settingsOpen}
         settings={hud.settings}
+        isTouchDevice={isTouchDevice}
         onUpdate={onUpdateSettings}
         onClose={onCloseSettings}
       />
